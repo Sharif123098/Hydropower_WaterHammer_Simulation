@@ -1,7 +1,8 @@
 [package]
 name = "hydro_viz"
-version = "0.1.0"
-edition = "2024"
+version = "0.2.0"
+edition = "2021"
+description = "Runs hydro_core scenarios, prints a safety report, writes CSV and SVG files"
 
 [dependencies]
-hydro_core = { path = "C:/Users/N I T R O/Documents/WestCliff University/2026/Fall 2, 2026/BSIT 400/HydropowerWaterHammerSimulation/hydro_core" }
+hydro_core = { path = "../hydro_core" }
