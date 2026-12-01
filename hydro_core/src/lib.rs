@@ -6,13 +6,16 @@
 //!
 //! What is modelled:
 //!   * elastic pipe wave speed (with Poisson / anchoring correction)
-//!   * quasi-steady Darcy friction (laminar + turbulent)
-//!   * valve with any closing law, optional tailwater
+//!   * quasi-steady Darcy friction (laminar + turbulent), friction factor updated from the live flow
+//!   * valve with any closing law, optional tailwater (ONE-WAY valve: it can never pass reverse flow)
 //!   * vapour cavities (Discrete Vapour Cavity Model, DVCM) so head never goes below vapour pressure
 //!
 //! What is NOT modelled (be honest in reports!):
 //!   * unsteady friction, turbine characteristics / governor, surge tanks, branches,
-//!     minor losses, dissolved gas release, pipe viscoelasticity.
+//!     minor losses, dissolved gas release, pipe viscoelasticity, reverse flow through the valve.
+//!
+//! Cavity warning: DVCM is only trusted while the biggest cavity stays below about 10% of one
+//! reach volume. Check `Results::cavity_is_reliable()` before believing any cavity-collapse peak.
 
 #![allow(clippy::needless_range_loop)]
 
@@ -27,6 +30,9 @@ pub const MAX_STEPS: usize = 2_000_000;
 
 /// Safety limit: refuse runs with more pipe reaches than this.
 pub const MAX_REACHES: usize = 100_000;
+
+/// Rule of thumb from the DVCM literature: keep the biggest cavity under this share of one reach volume.
+pub const DVCM_GUIDE_FRACTION: f64 = 0.10;
 
 // ---------------------------------------------------------------- errors
 
@@ -126,9 +132,31 @@ impl Anchoring {
             Anchoring::AnchoredThroughout => 1.0 - poisson * poisson,
         }
     }
+
+    /// Same c1 number but for thick-wall pipes (Wylie and Streeter form; d = inside diameter, e = wall).
+    pub fn c1_thick(self, poisson: f64, d: f64, e: f64) -> f64 {
+        let wall_part = 2.0 * e / d * (1.0 + poisson);
+        let ring = d / (d + e);
+        match self {
+            Anchoring::ExpansionJoints => wall_part + ring,
+            Anchoring::AnchoredUpstream => wall_part + ring * (1.0 - poisson / 2.0),
+            Anchoring::AnchoredThroughout => wall_part + ring * (1.0 - poisson * poisson),
+        }
+    }
 }
 
-/// Friction number for turbulent flow using the Swamee-Jain formula (good for Re 5000 to 1e8).
+/// Which friction law the solver uses along the pipe.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FrictionModel {
+    /// No friction at all (needed for the pure Joukowsky checks).
+    None,
+    /// One friction number, worked out once from the steady flow (the textbook shortcut).
+    Constant,
+    /// Friction number re-worked from the live flow in every node at every step (still quasi-steady, no unsteady effects).
+    QuasiSteady,
+}
+
+/// Friction number for turbulent flow using the Swamee-Jain formula (published range Re 5000 to 1e8; we start using it at 4000).
 pub fn swamee_jain(eps: f64, d: f64, re: f64) -> f64 {
     let term = eps / (3.7 * d) + 5.74 / re.powf(0.9);
     0.25 / term.log10().powi(2)
@@ -148,7 +176,7 @@ pub fn friction_factor(eps: f64, d: f64, re: f64) -> f64 {
     }
 }
 
-/// Stress in the pipe wall (Pa) caused by internal pressure (thin-wall "hoop" formula).
+/// Preliminary hoop stress (Pa) in a thin wall from the pressure DIFFERENCE across it (not a full pipe design check).
 pub fn hoop_stress_pa(pressure_pa: f64, diameter: f64, wall: f64) -> f64 {
     pressure_pa * diameter / (2.0 * wall)
 }
@@ -257,7 +285,8 @@ pub struct Params {
     pub n: usize,                // number of reaches (pipe pieces), at least 2
     pub t_end: f64,              // simulated time, s
     pub closure: Closure,        // how the valve closes
-    pub friction: bool,          // false = f = 0 (for the Joukowsky check)
+    pub friction: FrictionModel, // which friction law to use (None only for the Joukowsky check)
+    pub thick_wall: bool,        // true = use thick-wall wave speed formulas (needed when D/e < 25)
     pub cavitation: bool,        // true = limit head at vapour pressure (DVCM); false = old unphysical behaviour
     pub psi: f64,                // DVCM time weighting, 0.5 to 1.0 (0.5 is the usual choice)
     pub p_atm: f64,              // atmospheric pressure, Pa
@@ -285,7 +314,8 @@ impl Default for Params {
             n: 50,
             t_end: 10.0,
             closure: Closure::Instant,
-            friction: true,
+            friction: FrictionModel::QuasiSteady,
+            thick_wall: false,
             cavitation: true,
             psi: 0.5,
             p_atm: 101_325.0,
@@ -297,14 +327,12 @@ impl Default for Params {
 impl Params {
     /// Wave speed (m/s) for this pipe, using the chosen anchoring.
     pub fn wave_speed(&self) -> f64 {
-        wave_speed(
-            self.bulk,
-            self.rho,
-            self.diameter,
-            self.wall,
-            self.young,
-            self.anchoring.c1(self.poisson),
-        )
+        let c1 = if self.thick_wall {
+            self.anchoring.c1_thick(self.poisson, self.diameter, self.wall)
+        } else {
+            self.anchoring.c1(self.poisson)
+        };
+        wave_speed(self.bulk, self.rho, self.diameter, self.wall, self.young, c1)
     }
 
     /// Cross-section area of the pipe, m2.
@@ -347,6 +375,12 @@ impl Params {
         if self.wall >= self.diameter / 2.0 {
             return Err(ParamError::Invalid { field: "wall", reason: "must be thinner than the pipe radius" });
         }
+        if !self.thick_wall && self.diameter / self.wall < 25.0 {
+            return Err(ParamError::Invalid {
+                field: "wall",
+                reason: "too thick for the thin-wall formulas (needs D/e of at least 25); set thick_wall = true",
+            });
+        }
         if self.n < 2 || self.n > MAX_REACHES {
             return Err(ParamError::Invalid { field: "n", reason: "must be between 2 and 100000" });
         }
@@ -370,7 +404,8 @@ pub struct Results {
     pub a: f64,                // wave speed, m/s
     pub dt: f64,               // time step, s
     pub area: f64,             // pipe area, m2
-    pub friction_factor: f64,  // Darcy f used (from the steady Reynolds number)
+    pub reach_volume: f64,     // water volume of one pipe reach, m3
+    pub friction_factor: f64,  // Darcy f at the steady flow (the model may update it as flow changes)
     pub x: Vec<f64>,           // distance of each node from the reservoir, m
     pub z: Vec<f64>,           // pipe elevation at each node, m
     pub time: Vec<f64>,        // time list, s
@@ -383,6 +418,7 @@ pub struct Results {
     pub cavity_max: Vec<f64>,  // biggest vapour cavity seen at each node, m3
     pub h_initial: Vec<f64>,   // head at each node at t = 0, m
     pub h_final: Vec<f64>,     // head at each node at the end, m
+    pub cavity_final_total: f64, // total vapour cavity volume left at the end, m3
 }
 
 impl Results {
@@ -411,11 +447,23 @@ impl Results {
         self.cavity_max.iter().any(|&v| v > 0.0)
     }
 
-    /// Checks that water in minus water out equals water stored by squeezing (relative error), or None if cavities formed.
-    pub fn mass_balance_error(&self) -> Option<f64> {
-        if self.had_cavitation() {
-            return None;
-        }
+    /// Time actually simulated, s (can be up to one step longer than the t_end you asked for).
+    pub fn t_end_actual(&self) -> f64 {
+        *self.time.last().unwrap_or(&0.0)
+    }
+
+    /// Biggest vapour cavity as a share of one reach volume (above 0.10 the cavity model is out of its trusted range).
+    pub fn max_cavity_fraction(&self) -> f64 {
+        self.cavity_max.iter().cloned().fold(0.0, f64::max) / self.reach_volume
+    }
+
+    /// True when no cavity grew past the 10% guideline, so cavity-collapse peaks may be trusted (still unvalidated).
+    pub fn cavity_is_reliable(&self) -> bool {
+        self.max_cavity_fraction() <= DVCM_GUIDE_FRACTION
+    }
+
+    /// Checks water in = water stored by squeezing - vapour cavity volume; returns the relative error.
+    pub fn mass_balance_error(&self) -> f64 {
         let mut net_in = 0.0;
         let mut through = 0.0;
         for k in 1..self.time.len() {
@@ -433,7 +481,7 @@ impl Results {
             d_int += 0.5 * (d0 + d1) * dx;
         }
         let stored = G * self.area / (self.a * self.a) * d_int;
-        Some((net_in - stored).abs() / through.max(1e-12))
+        (net_in - stored + self.cavity_final_total).abs() / through.max(1e-12)
     }
 }
 
@@ -463,15 +511,32 @@ pub fn simulate(p: &Params) -> Result<Results, ParamError> {
 
     // Friction factor from the steady velocity.
     let v0 = p.q0 / area;
-    let f = if p.friction {
+    let f = if p.friction == FrictionModel::None {
+        0.0
+    } else {
         let re = v0 * p.diameter / p.kinematic_viscosity;
         friction_factor(p.roughness, p.diameter, re)
-    } else {
-        0.0
     };
 
     let b = a / (G * area);                                  // pipe "impedance"
-    let r = f * dx / (2.0 * G * p.diameter * area * area);   // friction resistance per reach
+    let coef = dx / (2.0 * G * p.diameter * area * area);    // friction coefficient per reach
+    let r = f * coef;                                        // resistance at the steady flow
+
+    // Friction head lost over one reach for flow q (sign follows the flow direction).
+    let fric = |q: f64| -> f64 {
+        match p.friction {
+            FrictionModel::None => 0.0,
+            FrictionModel::Constant => r * q * q.abs(),
+            FrictionModel::QuasiSteady => {
+                if q == 0.0 {
+                    0.0
+                } else {
+                    let re = q.abs() / area * p.diameter / p.kinematic_viscosity;
+                    coef * friction_factor(p.roughness, p.diameter, re) * q * q.abs()
+                }
+            }
+        }
+    };
 
     // Pipe height and vapour-pressure head at every node.
     let hv_gauge = p.vapour_head_gauge();
@@ -511,6 +576,7 @@ pub fn simulate(p: &Params) -> Result<Results, ParamError> {
         a,
         dt,
         area,
+        reach_volume: area * dx,
         friction_factor: f,
         x: (0..=n).map(|i| i as f64 * dx).collect(),
         z,
@@ -524,6 +590,7 @@ pub fn simulate(p: &Params) -> Result<Results, ParamError> {
         cavity_max: vec![0.0; n + 1],
         h_initial: h0.clone(),
         h_final: h0.clone(),
+        cavity_final_total: 0.0,
     };
 
     for step in 1..=steps {
@@ -532,8 +599,8 @@ pub fn simulate(p: &Params) -> Result<Results, ParamError> {
 
         // Interior nodes: C+ from i-1, C- from i+1 (both read the OLD arrays).
         for i in 1..n {
-            let cp = h_old[i - 1] + b * qd_old[i - 1] - r * qd_old[i - 1] * qd_old[i - 1].abs();
-            let cm = h_old[i + 1] - b * qu_old[i + 1] + r * qu_old[i + 1] * qu_old[i + 1].abs();
+            let cp = h_old[i - 1] + b * qd_old[i - 1] - fric(qd_old[i - 1]);
+            let cm = h_old[i + 1] - b * qu_old[i + 1] + fric(qu_old[i + 1]);
             let h_n = 0.5 * (cp + cm);
             let q_n = (cp - cm) / (2.0 * b);
 
@@ -565,16 +632,16 @@ pub fn simulate(p: &Params) -> Result<Results, ParamError> {
 
         // Upstream boundary: reservoir at constant head, uses C- from node 1.
         {
-            let cm = h_old[1] - b * qu_old[1] + r * qu_old[1] * qu_old[1].abs();
+            let cm = h_old[1] - b * qu_old[1] + fric(qu_old[1]);
             h_new[0] = p.h_reservoir;
             let q = (h_new[0] - cm) / b;
             qu_new[0] = q;
             qd_new[0] = q;
         }
 
-        // Downstream boundary: valve, uses C+ from node n-1.
+        // Downstream boundary: valve, uses C+ from node n-1. ONE-WAY valve: head below tailwater gives Q = 0, never reverse flow.
         {
-            let cp = h_old[n - 1] + b * qd_old[n - 1] - r * qd_old[n - 1] * qd_old[n - 1].abs();
+            let cp = h_old[n - 1] + b * qd_old[n - 1] - fric(qd_old[n - 1]);
             let k = cv * p.closure.opening(t);
             let k2 = k * k;
             // Solve Q = k*sqrt(cp - B*Q - tailwater)  ->  Q^2 + B*k2*Q - k2*(cp - tailwater) = 0
@@ -631,6 +698,7 @@ pub fn simulate(p: &Params) -> Result<Results, ParamError> {
         res.cavity_valve.push(vol[slot][n]);
     }
 
+    res.cavity_final_total = vol[steps % 2].iter().sum();
     res.h_final = h_old;
     Ok(res)
 }
@@ -643,12 +711,12 @@ mod tests {
 
     /// Strong case (v = 3.8 m/s) that is expected to cavitate after the first 2L/a.
     fn strong() -> Params {
-        Params { friction: false, ..Params::default() }
+        Params { friction: FrictionModel::None, ..Params::default() }
     }
 
     /// Gentle case (v = 0.76 m/s) whose pressure never drops to vapour, so the clean textbook checks apply.
     fn gentle() -> Params {
-        Params { friction: false, q0: 0.6, ..Params::default() }
+        Params { friction: FrictionModel::None, q0: 0.6, ..Params::default() }
     }
 
     /// Reference friction factor from the exact Colebrook equation (solved by repeating the formula).
@@ -797,7 +865,7 @@ mod tests {
     #[test]
     fn friction_damps_the_waves() {
         let mut p = gentle();
-        p.friction = true;
+        p.friction = FrictionModel::QuasiSteady;
         p.t_end = 20.0;
         let res = simulate(&p).unwrap();
         let n = p.n;
@@ -846,7 +914,7 @@ mod tests {
     /// Checks the answer converges at first order as the grid gets finer.
     #[test]
     fn grid_convergence_is_first_order() {
-        let mut p = Params { friction: true, q0: 0.6, ..Params::default() };
+        let mut p = Params { friction: FrictionModel::QuasiSteady, q0: 0.6, ..Params::default() };
         let t_close = 3.0 * 2.0 * p.length / p.wave_speed();
         p.closure = Closure::Linear { t_close };
         p.t_end = 12.0;
@@ -866,9 +934,10 @@ mod tests {
     /// Checks water in minus water out equals water stored (relative error tiny).
     #[test]
     fn mass_is_conserved() {
-        let p = Params { friction: true, q0: 0.6, n: 100, t_end: 15.0, ..Params::default() };
+        let p = Params { q0: 0.6, n: 100, t_end: 15.0, ..Params::default() };
         let res = simulate(&p).unwrap();
-        let err = res.mass_balance_error().expect("no cavities in this case");
+        assert!(!res.had_cavitation());
+        let err = res.mass_balance_error();
         assert!(err < 1e-4, "mass balance error {err:e}");
     }
 
@@ -924,5 +993,81 @@ mod tests {
     fn hoop_stress_basic() {
         // 5 MPa in a 1 m pipe with 20 mm wall -> 125 MPa
         assert!((hoop_stress_pa(5.0e6, 1.0, 0.02) - 125.0e6).abs() < 1.0);
+    }
+
+    /// Checks the cavity-aware mass balance still closes (loosely) when vapour cavities exist.
+    #[test]
+    fn mass_balance_with_cavities() {
+        let p = Params { q0: 3.0, n: 100, t_end: 6.0, ..Params::default() };
+        let res = simulate(&p).unwrap();
+        assert!(res.had_cavitation() && res.cavity_final_total > 0.0);
+        let err = res.mass_balance_error();
+        assert!(err < 2e-2, "mass balance error with cavities {err:e}");
+    }
+
+    /// Checks the severe demo case is flagged as outside the trusted cavity range, and a gentle one is not.
+    #[test]
+    fn cavity_reliability_flag() {
+        let severe = simulate(&Params { q0: 3.0, n: 100, t_end: 6.0, ..Params::default() }).unwrap();
+        assert!(severe.max_cavity_fraction() > DVCM_GUIDE_FRACTION);
+        assert!(!severe.cavity_is_reliable());
+        let calm = simulate(&gentle()).unwrap();
+        assert!(calm.cavity_is_reliable());
+    }
+
+    /// Checks the simple-Reynolds friction shortcut and the live-Reynolds model agree in strongly turbulent flow.
+    #[test]
+    fn constant_and_quasi_steady_friction_agree_when_turbulent() {
+        let base = Params { q0: 0.6, t_end: 20.0, ..Params::default() };
+        let c = simulate(&Params { friction: FrictionModel::Constant, ..base.clone() }).unwrap();
+        let q = simulate(&Params { friction: FrictionModel::QuasiSteady, ..base }).unwrap();
+        let pc = c.h_valve.iter().cloned().fold(f64::MIN, f64::max);
+        let pq = q.h_valve.iter().cloned().fold(f64::MIN, f64::max);
+        assert!((pc - pq).abs() < 0.5, "constant {pc:.3}, quasi-steady {pq:.3}");
+    }
+
+    /// Checks a very slow laminar flow (Re below 2000) runs and stays finite.
+    #[test]
+    fn laminar_flow_runs() {
+        let p = Params {
+            q0: 0.0005,
+            closure: Closure::Linear { t_close: 3.0 },
+            t_end: 10.0,
+            ..Params::default()
+        };
+        let res = simulate(&p).unwrap();
+        assert!(res.h_valve.iter().all(|h| h.is_finite()));
+        assert!(res.friction_factor > 0.05); // 64 / Re is large at low Re
+    }
+
+    /// Checks thick-wall and thin-wall wave speeds agree for thin pipes and differ for thick ones.
+    #[test]
+    fn thick_wall_formulas() {
+        let thin = Params { wall: 0.001, ..Params::default() }; // D/e = 1000
+        let a_thin = thin.wave_speed();
+        let a_thick = Params { thick_wall: true, ..thin.clone() }.wave_speed();
+        assert!(((a_thick - a_thin) / a_thin).abs() < 0.003);
+
+        let thick = Params { wall: 0.1, thick_wall: true, ..Params::default() }; // D/e = 10
+        assert!(thick.validate().is_ok());
+        assert!(Params { wall: 0.1, ..Params::default() }.validate().is_err());
+        let a_thin_formula = wave_speed(
+            thick.bulk,
+            thick.rho,
+            thick.diameter,
+            thick.wall,
+            thick.young,
+            thick.anchoring.c1(thick.poisson),
+        );
+        let diff = ((thick.wave_speed() - a_thin_formula) / a_thin_formula).abs();
+        assert!(diff > 0.003 && diff < 0.05, "difference {diff}");
+    }
+
+    /// Checks the reported end time is at most one step longer than requested.
+    #[test]
+    fn actual_end_time_is_reported() {
+        let res = simulate(&Params { t_end: 1.0, ..Params::default() }).unwrap();
+        let t = res.t_end_actual();
+        assert!(t >= 1.0 && t < 1.0 + 1.0001 * res.dt, "t = {t}, dt = {}", res.dt);
     }
 }

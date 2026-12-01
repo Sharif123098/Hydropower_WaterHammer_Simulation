@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-/// Steel pipe limit used for the demo check: yield 250 MPa divided by a safety factor of 1.5.
+/// Demo steel limit: yield 250 MPa divided by a safety factor of 1.5 (preliminary check only).
 const ALLOWABLE_STRESS_PA: f64 = 250.0e6 / 1.5;
 
 /// One named case to simulate.
@@ -171,7 +171,7 @@ fn print_report(sc: &Scenario, r: &Results) {
     println!("  highest pressure (pipe) = {:8.2} MPa (gauge)", peak_pa / 1.0e6);
     println!("  lowest pressure (pipe)  = {:8.2} MPa (gauge)", r.min_pressure_pa(p.rho) / 1.0e6);
     println!(
-        "  wall hoop stress        = {:8.1} MPa  (allowed {:.1} MPa) -> {}",
+        "  prelim. hoop stress     = {:8.1} MPa  (allowed {:.1} MPa) -> {}",
         stress / 1.0e6,
         ALLOWABLE_STRESS_PA / 1.0e6,
         if stress <= ALLOWABLE_STRESS_PA { "OK" } else { "FAIL: pipe too weak for this event" }
@@ -185,13 +185,23 @@ fn print_report(sc: &Scenario, r: &Results) {
     }
     if r.had_cavitation() {
         let biggest = r.cavity_max.iter().cloned().fold(0.0, f64::max);
-        println!("  CAVITATION: yes, largest vapour cavity = {:.2} m3", biggest);
+        println!(
+            "  CAVITATION: yes, largest vapour cavity = {:.2} m3 = {:.0}% of one reach volume",
+            biggest,
+            100.0 * r.max_cavity_fraction()
+        );
+        if !r.cavity_is_reliable() {
+            println!("  WARNING: cavity is above the ~10% guideline. Cavity-collapse pressures from this model are NOT reliable.");
+        }
     } else {
         println!("  CAVITATION: no");
     }
-    if let Some(e) = r.mass_balance_error() {
-        println!("  mass balance error      = {:.2e} (should be tiny)", e);
-    }
+    println!(
+        "  mass balance error      = {:.2e} ({})",
+        r.mass_balance_error(),
+        if r.had_cavitation() { "cavities make this about 0.5% by design" } else { "should be tiny" }
+    );
+    println!("  simulated time          = {:.3} s (asked for {:.3} s)", r.t_end_actual(), p.t_end);
 }
 
 /// Re-runs one case on finer grids to show how much the answer depends on the grid.
@@ -201,9 +211,15 @@ fn grid_check(sc: &Scenario) -> Result<(), Box<dyn Error>> {
         let p = Params { n: sc.params.n * factor, ..sc.params.clone() };
         let r = simulate(&p)?;
         let peak = r.h_valve.iter().cloned().fold(f64::MIN, f64::max);
-        println!("  n = {:5}  ->  highest valve head = {:7.1} m", p.n, peak);
+        println!(
+            "  n = {:5}  ->  highest valve head = {:7.1} m,  biggest cavity = {:5.1}% of a reach",
+            p.n,
+            peak,
+            100.0 * r.max_cavity_fraction()
+        );
     }
-    println!("  If these numbers disagree a lot, the peak is caused by cavity collapse: treat it as an upper bound.");
+    println!("  The cavity volume stays the same while each reach gets smaller, so its share of a reach grows with n.");
+    println!("  Above ~10% the cavity model is outside its trusted range: do not use collapse peaks for design.");
     Ok(())
 }
 
@@ -247,6 +263,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ];
     write_svg(&out.join("pressure_envelope.svg"), "Pressure envelope along the pipe", "distance from reservoir (m)", "pressure head (m)", &env)?;
 
-    println!("\nFiles written to ./{out_dir}/  (open the .svg files in a browser)");
+    println!("\nNote: the valve is a one-way orifice (no reverse flow) and the pipe is one uniform pipe; this is not a turbine model.");
+    println!("Files written to ./{out_dir}/  (open the .svg files in a browser)");
     Ok(())
 }
