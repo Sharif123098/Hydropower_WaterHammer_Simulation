@@ -1,7 +1,7 @@
 [package]
 name = "hydro_core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "1D water hammer solver (Method of Characteristics) with cavitation, slope and tailwater"
+description = "1D water hammer solver (Method of Characteristics) with gas cavities, unsteady friction, slope, tailwater and a simple turbine"
 
 [dependencies]

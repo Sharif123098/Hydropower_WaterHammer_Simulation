@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "hydro_core"
-version = "0.1.0"
+version = "0.3.0"
 
 [[package]]
 name = "hydro_viz"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hydro_core",
 ]

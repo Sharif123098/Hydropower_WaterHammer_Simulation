@@ -2,10 +2,11 @@
 //! and writes CSV files + SVG charts (open the .svg files in any browser).
 //!
 //! Usage:  cargo run --release -p hydro_viz -- [output_folder]
+//! Other tool:  cargo run --release -p hydro_viz --bin validate   (checks against published lab numbers)
 
 #![allow(clippy::needless_range_loop)]
 
-use hydro_core::{hoop_stress_pa, joukowsky, michaud, simulate, Closure, Params, Results};
+use hydro_core::{hoop_stress_pa, joukowsky, michaud, simulate, CavityModel, Closure, Params, Results, Turbine};
 use std::error::Error;
 use std::fmt::Write as _;
 use std::fs;
@@ -28,37 +29,40 @@ struct Series<'a> {
     y: &'a [f64],
 }
 
-/// Builds the three demo cases: wrong physics, right physics, and a safe slow closure.
+/// Builds the three demo cases: wrong physics, better physics, and a safe slow closure with a turbine.
 fn scenarios() -> Vec<Scenario> {
     let base = Params { q0: 3.0, n: 100, t_end: 20.0, ..Params::default() };
     let t_slow = 5.0 * 2.0 * base.length / base.wave_speed();
+    // Illustrative generator: 300 rpm, 5e4 kg m2 inertia, 90% efficient, load lost at t = 0.
+    let turbine = Turbine { efficiency: 0.9, inertia: 5.0e4, rated_rpm: 300.0, load_rejection_time: 0.0 };
     vec![
         Scenario {
-            name: "A: instant closure, cavity model OFF (physically wrong)",
+            name: "A: instant closure, NO cavity model (physically wrong)",
             slug: "a_instant_no_cavity_model",
-            params: Params { cavitation: false, ..base.clone() },
+            params: Params { cavity: CavityModel::None, ..base.clone() },
         },
         Scenario {
-            name: "B: instant closure, cavity model ON",
+            name: "B: instant closure, gas cavity model (DGCM)",
             slug: "b_instant_with_cavity_model",
             params: base.clone(),
         },
         Scenario {
-            name: "C: linear closure over 5 x 2L/a, cavity model ON",
+            name: "C: load rejection, gate closes linearly over 5 x 2L/a",
             slug: "c_slow_closure",
-            params: Params { closure: Closure::Linear { t_close: t_slow }, ..base },
+            params: Params { closure: Closure::Linear { t_close: t_slow }, turbine: Some(turbine), ..base },
         },
     ]
 }
 
 /// Writes the valve time history of one run to a CSV file.
 fn write_valve_csv(path: &Path, r: &Results) -> std::io::Result<()> {
-    let mut s = String::from("time_s,h_valve_m,q_valve_m3s,q_reservoir_m3s,cavity_volume_valve_m3\n");
+    let mut s = String::from("time_s,h_valve_m,q_valve_m3s,q_reservoir_m3s,cavity_volume_valve_m3,speed_ratio\n");
     for i in 0..r.time.len() {
+        let speed = r.speed_ratio.get(i).copied().unwrap_or(f64::NAN);
         let _ = writeln!(
             s,
-            "{:.6},{:.6},{:.6},{:.6},{:.9}",
-            r.time[i], r.h_valve[i], r.q_valve[i], r.q_reservoir[i], r.cavity_valve[i]
+            "{:.6},{:.6},{:.6},{:.6},{:.9},{:.6}",
+            r.time[i], r.h_valve[i], r.q_valve[i], r.q_reservoir[i], r.cavity_valve[i], speed
         );
     }
     fs::write(path, s)
@@ -183,43 +187,67 @@ fn print_report(sc: &Scenario, r: &Results) {
         }
         _ => {}
     }
-    if r.had_cavitation() {
+    if p.cavity == CavityModel::None {
+        if r.had_cavitation() {
+            println!("  INVALID: head fell to or below vapour pressure and no cavity model is on. Ignore the low-pressure numbers.");
+        } else {
+            println!("  CAVITATION: no");
+        }
+    } else if r.had_cavitation() {
         let biggest = r.cavity_max.iter().cloned().fold(0.0, f64::max);
         println!(
-            "  CAVITATION: yes, largest vapour cavity = {:.2} m3 = {:.0}% of one reach volume",
+            "  CAVITATION: yes, biggest gas/vapour volume = {:.2} m3 = {:.0}% of one reach volume",
             biggest,
             100.0 * r.max_cavity_fraction()
         );
         if !r.cavity_is_reliable() {
-            println!("  WARNING: cavity is above the ~10% guideline. Cavity-collapse pressures from this model are NOT reliable.");
+            println!("  WARNING: above the ~10% guideline. Treat the collapse peak as indicative only, not as a design value.");
         }
     } else {
         println!("  CAVITATION: no");
     }
+    if let Some(tb) = &p.turbine {
+        println!(
+            "  generator speed rise    = {:+8.1} %  (illustrative inertia {:.0} kg m2, constant efficiency)",
+            100.0 * r.max_speed_rise(),
+            tb.inertia
+        );
+    }
     println!(
         "  mass balance error      = {:.2e} ({})",
         r.mass_balance_error(),
-        if r.had_cavitation() { "cavities make this about 0.5% by design" } else { "should be tiny" }
+        if r.had_cavitation() { "small but not tiny when cavities exist" } else { "should be tiny" }
     );
     println!("  simulated time          = {:.3} s (asked for {:.3} s)", r.t_end_actual(), p.t_end);
 }
 
-/// Re-runs one case on finer grids to show how much the answer depends on the grid.
-fn grid_check(sc: &Scenario) -> Result<(), Box<dyn Error>> {
-    println!("\n--- grid check for \"{}\" ---", sc.name);
-    for factor in [1usize, 2, 4] {
-        let p = Params { n: sc.params.n * factor, ..sc.params.clone() };
-        let r = simulate(&p)?;
-        let peak = r.h_valve.iter().cloned().fold(f64::MIN, f64::max);
-        println!(
-            "  n = {:5}  ->  highest valve head = {:7.1} m,  biggest cavity = {:5.1}% of a reach",
-            p.n,
-            peak,
-            100.0 * r.max_cavity_fraction()
-        );
+/// Highest head at the valve for one run.
+fn peak_of(r: &Results) -> f64 {
+    r.h_valve.iter().cloned().fold(f64::MIN, f64::max)
+}
+
+/// Re-runs one case with different cavity models, grids and gas contents to show how much the answer depends on them.
+fn model_check(sc: &Scenario) -> Result<(), Box<dyn Error>> {
+    println!("\n--- how much does the cavity model matter? \"{}\" (highest valve head, m) ---", sc.name);
+    println!("  {:>5}  {:>13}  {:>13}  {:>13}", "n", "DVCM psi=0.5", "DVCM psi=1.0", "DGCM 1e-6");
+    for n in [50usize, 100, 200] {
+        let run = |cavity: CavityModel, psi: f64| -> Result<f64, Box<dyn Error>> {
+            let r = simulate(&Params { n, cavity, psi, ..sc.params.clone() })?;
+            Ok(peak_of(&r))
+        };
+        let a = run(CavityModel::Dvcm, 0.5)?;
+        let b = run(CavityModel::Dvcm, 1.0)?;
+        let c = run(CavityModel::Dgcm { void_fraction: 1.0e-6 }, 1.0)?;
+        println!("  {:>5}  {:>13.1}  {:>13.1}  {:>13.1}", n, a, b, c);
     }
-    println!("  The cavity volume stays the same while each reach gets smaller, so its share of a reach grows with n.");
-    println!("  Above ~10% the cavity model is outside its trusted range: do not use collapse peaks for design.");
+    println!("  DGCM free-gas content (n = 100):");
+    for al in [1.0e-7, 1.0e-6, 1.0e-5] {
+        let r = simulate(&Params { n: 100, cavity: CavityModel::Dgcm { void_fraction: al }, psi: 1.0, ..sc.params.clone() })?;
+        println!("    void fraction {:7.0e}  ->  highest valve head = {:7.1} m", al, peak_of(&r));
+    }
+    println!("  DVCM jumps between plateaus as grid and psi change; DGCM stays within a few percent.");
+    println!("  The vapour/gas volume itself is the same on every grid, so its share of one reach grows as n grows;");
+    println!("  no model here is validated for a cavity this large. Prefer a slower closure (scenario C).");
     Ok(())
 }
 
@@ -241,7 +269,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (sc, r) in &runs {
         print_report(sc, r);
     }
-    grid_check(&cases[1])?;
+    model_check(&cases[1])?;
 
     // Chart 1: head at the valve over time, all scenarios.
     let series: Vec<Series> = runs
@@ -263,7 +291,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ];
     write_svg(&out.join("pressure_envelope.svg"), "Pressure envelope along the pipe", "distance from reservoir (m)", "pressure head (m)", &env)?;
 
-    println!("\nNote: the valve is a one-way orifice (no reverse flow) and the pipe is one uniform pipe; this is not a turbine model.");
+    println!("\nNote: one uniform pipe, a one-way orifice valve, and a simple turbine (constant efficiency, no hill chart).");
     println!("Files written to ./{out_dir}/  (open the .svg files in a browser)");
     Ok(())
 }

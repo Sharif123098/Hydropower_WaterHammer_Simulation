@@ -1,8 +1,9 @@
 [package]
 name = "hydro_viz"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "Runs hydro_core scenarios, prints a safety report, writes CSV and SVG files"
+default-run = "hydro_viz"
+description = "Runs hydro_core scenarios, prints a safety report, checks against published lab numbers, writes CSV and SVG files"
 
 [dependencies]
 hydro_core = { path = "../hydro_core" }
