@@ -484,9 +484,9 @@ fn unsteady_friction_matches_published_damping() {
     let q = simulate(&steel_rig(UnsteadyFriction::Off)).unwrap();
     let v = simulate(&steel_rig(UnsteadyFriction::VardyBrown)).unwrap();
     let u = simulate(&steel_rig(UnsteadyFriction::Brunone { k: 0.042 })).unwrap();
-    let dq = decrement(&amplitude_peaks(&q.h_valve, h0), 10);
-    let dv = decrement(&amplitude_peaks(&v.h_valve, h0), 10);
-    let du = decrement(&amplitude_peaks(&u.h_valve, h0), 10);
+    let dq = decrement(&litude_peaks(&q.h_valve, h0), 10);
+    let dv = decrement(&litude_peaks(&v.h_valve, h0), 10);
+    let du = decrement(&litude_peaks(&u.h_valve, h0), 10);
     assert!(dq < 0.01, "quasi-steady {dq}");
     assert!(du > 0.07 && du < 0.10, "k = 0.042: {du}");
     assert!(dq < dv && dv < du, "quasi {dq}, Vardy-Brown {dv}, calibrated {du}");
@@ -564,4 +564,49 @@ fn actual_end_time_is_reported() {
 fn hoop_stress_basic() {
     // 5 MPa in a 1 m pipe with 20 mm wall -> 125 MPa
     assert!((hoop_stress_pa(5.0e6, 1.0, 0.02) - 125.0e6).abs() < 1.0);
+}
+
+/// Checks spacetime frames have valid dimensions, bounded frame count, and match initial/final heads.
+#[test]
+fn spacetime_frames_match_results() {
+    let p = Params { q0: 0.6, n: 40, t_end: 5.0, ..Params::default() };
+    let full = simulate_with_frames(&p, 60).unwrap();
+    let nodes = p.n + 1;
+    let nf = full.frames.num_frames;
+
+    assert!(nf >= 2 && nf <= 60, "num_frames = {nf}");
+    assert_eq!(full.frames.num_nodes, nodes);
+    assert_eq!(full.frames.frame_times.len(), nf);
+    assert_eq!(full.frames.h.len(), nf * nodes);
+    assert_eq!(full.frames.q.len(), nf * nodes);
+    assert_eq!(full.frames.cavity.len(), nf * nodes);
+
+    // Frame 0 matches h_initial; last frame matches h_final and t_end_actual.
+    assert_eq!(full.frames.frame_times[0], 0.0);
+    assert!((full.frames.frame_times[nf - 1] - full.results.t_end_actual() as f32).abs() < 1e-4);
+    for i in 0..nodes {
+        assert!((full.frames.h[i] - full.results.h_initial[i] as f32).abs() < 1e-4);
+        let last_idx = (nf - 1) * nodes + i;
+        assert!((full.frames.h[last_idx] - full.results.h_final[i] as f32).abs() < 1e-4);
+    }
+}
+
+/// Checks requesting more frames than MOC steps records every single time step cleanly.
+#[test]
+fn spacetime_frames_when_steps_fewer_than_max() {
+    let p = Params { n: 10, t_end: 0.05, ..Params::default() };
+    let full = simulate_with_frames(&p, 500).unwrap();
+    assert_eq!(full.frames.num_frames, full.results.time.len());
+}
+
+/// Checks `simulate` and `simulate_with_frames` produce identical `Results`.
+#[test]
+fn simulate_and_simulate_with_frames_agree() {
+    let p = Params::default();
+    let plain = simulate(&p).unwrap();
+    let full = simulate_with_frames(&p, 120).unwrap();
+    assert_eq!(plain.h_valve, full.results.h_valve);
+    assert_eq!(plain.q_valve, full.results.q_valve);
+    assert_eq!(plain.h_final, full.results.h_final);
+    assert_eq!(plain.cavity_final_total, full.results.cavity_final_total);
 }

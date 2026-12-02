@@ -1,4 +1,4 @@
-//! solver: the Method of Characteristics solver (`simulate`) and the `Results` it returns.
+//! solver: the Method of Characteristics solver (`simulate` / `simulate_with_frames`) and the `Results` it returns.
 
 use crate::params::*;
 use crate::physics::*;
@@ -15,26 +15,45 @@ pub const CAVITATION_MARGIN: f64 = 1.0;
 /// Everything the solver gives back.
 #[derive(Debug, Clone)]
 pub struct Results {
-    pub a: f64,                 // wave speed, m/s
-    pub dt: f64,                // time step, s
-    pub area: f64,              // pipe area, m2
-    pub reach_volume: f64,      // water volume of one pipe reach, m3
-    pub friction_factor: f64,   // Darcy f at the steady flow (the model may update it as flow changes)
-    pub x: Vec<f64>,            // distance of each node from the reservoir, m
-    pub z: Vec<f64>,            // pipe elevation at each node, m
-    pub h_vapour: Vec<f64>,     // vapour-pressure head at each node, m
-    pub time: Vec<f64>,         // time list, s
-    pub h_valve: Vec<f64>,      // head at the valve, m
-    pub q_valve: Vec<f64>,      // flow through the valve, m3/s
-    pub q_reservoir: Vec<f64>,  // flow leaving the reservoir, m3/s
-    pub cavity_valve: Vec<f64>, // gas or vapour volume added at the valve, m3
-    pub speed_ratio: Vec<f64>,  // generator speed / rated speed (empty if no turbine)
-    pub h_max: Vec<f64>,        // highest head seen at each node, m
-    pub h_min: Vec<f64>,        // lowest head seen at each node, m
-    pub cavity_max: Vec<f64>,   // biggest gas or vapour volume added at each node, m3
-    pub h_initial: Vec<f64>,    // head at each node at t = 0, m
-    pub h_final: Vec<f64>,      // head at each node at the end, m
+    pub a: f64,                  // wave speed, m/s
+    pub dt: f64,                 // time step, s
+    pub area: f64,               // pipe area, m2
+    pub reach_volume: f64,       // water volume of one pipe reach, m3
+    pub friction_factor: f64,    // Darcy f at the steady flow (the model may update it as flow changes)
+    pub x: Vec<f64>,             // distance of each node from the reservoir, m
+    pub z: Vec<f64>,             // pipe elevation at each node, m
+    pub h_vapour: Vec<f64>,      // vapour-pressure head at each node, m
+    pub time: Vec<f64>,          // time list, s
+    pub h_valve: Vec<f64>,       // head at the valve, m
+    pub q_valve: Vec<f64>,       // flow through the valve, m3/s
+    pub q_reservoir: Vec<f64>,   // flow leaving the reservoir, m3/s
+    pub cavity_valve: Vec<f64>,  // gas or vapour volume added at the valve, m3
+    pub speed_ratio: Vec<f64>,   // generator speed / rated speed (empty if no turbine)
+    pub h_max: Vec<f64>,         // highest head seen at each node, m
+    pub h_min: Vec<f64>,         // lowest head seen at each node, m
+    pub cavity_max: Vec<f64>,    // biggest gas or vapour volume added at each node, m3
+    pub h_initial: Vec<f64>,     // head at each node at t = 0, m
+    pub h_final: Vec<f64>,       // head at each node at the end, m
     pub cavity_final_total: f64, // total gas or vapour volume added over all nodes at the end, m3
+}
+
+/// Decimated spacetime snapshots packed as flat row-major arrays: `[frame * num_nodes + node]`.
+/// Stored as `f32` so WebAssembly / Three.js can consume them directly as `Float32Array` buffers.
+#[derive(Debug, Clone)]
+pub struct SpacetimeFrames {
+    pub num_frames: usize,
+    pub num_nodes: usize,      // n + 1
+    pub frame_times: Vec<f32>, // length: num_frames
+    pub h: Vec<f32>,           // piezometric head H(x, t), m
+    pub q: Vec<f32>,           // node-centered flow Q(x, t), m3/s
+    pub cavity: Vec<f32>,      // excess cavity volume V(x, t), m3
+}
+
+/// Combined simulation output containing full-resolution `Results` and decimated `SpacetimeFrames`.
+#[derive(Debug, Clone)]
+pub struct FullSimulation {
+    pub results: Results,
+    pub frames: SpacetimeFrames,
 }
 
 impl Results {
@@ -106,7 +125,6 @@ impl Results {
     }
 }
 
-
 /// Sign of a number: +1, -1, or 0.
 fn sgn(x: f64) -> f64 {
     if x > 0.0 {
@@ -127,6 +145,22 @@ fn cavity_volume(vol_old: f64, dq: f64, dq_prev: f64, psi: f64, dt: f64) -> f64 
 
 /// Runs the whole water hammer simulation and returns the results (or an error if inputs are bad).
 pub fn simulate(p: &Params) -> Result<Results, ParamError> {
+    simulate_internal(p, None).map(|(results, _)| results)
+}
+
+/// Runs the simulation and captures up to `max_frames` evenly spaced spacetime snapshots for 3D visualization.
+pub fn simulate_with_frames(p: &Params, max_frames: usize) -> Result<FullSimulation, ParamError> {
+    let (results, frames) = simulate_internal(p, Some(max_frames.max(2)))?;
+    Ok(FullSimulation {
+        results,
+        frames: frames.expect("frames initialized when max_frames is Some"),
+    })
+}
+
+fn simulate_internal(
+    p: &Params,
+    max_frames: Option<usize>,
+) -> Result<(Results, Option<SpacetimeFrames>), ParamError> {
     p.validate()?;
 
     let n = p.n;
@@ -145,7 +179,11 @@ pub fn simulate(p: &Params) -> Result<Results, ParamError> {
     // Friction factor and unsteady-friction coefficient from the steady flow.
     let v0 = p.q0 / area;
     let re0 = v0 * p.diameter / p.kinematic_viscosity;
-    let f = if p.friction == FrictionModel::None { 0.0 } else { friction_factor(p.roughness, p.diameter, re0) };
+    let f = if p.friction == FrictionModel::None {
+        0.0
+    } else {
+        friction_factor(p.roughness, p.diameter, re0)
+    };
     let k_unsteady = match p.unsteady {
         UnsteadyFriction::Off => 0.0,
         UnsteadyFriction::Brunone { k } => k,
@@ -153,9 +191,9 @@ pub fn simulate(p: &Params) -> Result<Results, ParamError> {
     };
     let use_uf = k_unsteady > 0.0 && p.friction != FrictionModel::None;
 
-    let b = a / (G * area);                                  // pipe "impedance"
-    let coef = dx / (2.0 * G * p.diameter * area * area);    // friction coefficient per reach
-    let r = f * coef;                                        // resistance at the steady flow
+    let b = a / (G * area);                               // pipe "impedance"
+    let coef = dx / (2.0 * G * p.diameter * area * area); // friction coefficient per reach
+    let r = f * coef;                                     // resistance at the steady flow
 
     // Friction head lost over one reach for flow q (sign follows the flow direction).
     let fric = |q: f64| -> f64 {
@@ -204,6 +242,32 @@ pub fn simulate(p: &Params) -> Result<Results, ParamError> {
         v_gas0[n] = 0.5 * void_fraction * area * dx;
     }
     let kg: Vec<f64> = (0..=n).map(|i| v_gas0[i] * (h0[i] - hv[i])).collect();
+
+    // Optional spacetime snapshot buffer for 3D visualization.
+    let stride = max_frames
+        .map(|mf| {
+            let intervals = mf.saturating_sub(1).max(1);
+            steps.div_ceil(intervals).max(1)
+        })
+        .unwrap_or(usize::MAX);
+
+    let mut frames = max_frames.map(|mf| {
+        let nodes = n + 1;
+        let cap = mf + 1;
+        let mut sf = SpacetimeFrames {
+            num_frames: 1,
+            num_nodes: nodes,
+            frame_times: Vec::with_capacity(cap),
+            h: Vec::with_capacity(cap * nodes),
+            q: Vec::with_capacity(cap * nodes),
+            cavity: Vec::with_capacity(cap * nodes),
+        };
+        sf.frame_times.push(0.0);
+        sf.h.extend(h0.iter().map(|&val| val as f32));
+        sf.q.extend(std::iter::repeat_n(p.q0 as f32, nodes));
+        sf.cavity.extend(std::iter::repeat_n(0.0f32, nodes));
+        sf
+    });
 
     // Buffers. "old" = time t-dt, "old2" = time t-2dt (used by unsteady friction), "new" = time t.
     // Each node keeps two flows: qu (pipe side, upstream of the node) and qd (downstream of the node).
@@ -299,7 +363,11 @@ pub fn simulate(p: &Params) -> Result<Results, ParamError> {
                 let s = cp + cm - 2.0 * hv[i];
                 let bq = w - k1 * s;
                 let disc = bq * bq + 8.0 * k1 * kg[i];
-                let u = if bq > 0.0 { 2.0 * kg[i] / (bq + disc.sqrt()) } else { (-bq + disc.sqrt()) / (4.0 * k1) };
+                let u = if bq > 0.0 {
+                    2.0 * kg[i] / (bq + disc.sqrt())
+                } else {
+                    (-bq + disc.sqrt()) / (4.0 * k1)
+                };
                 let h = u + hv[i];
                 let qu = (cp - h) / b;
                 let qd = (h - cm) / b;
@@ -463,9 +531,22 @@ pub fn simulate(p: &Params) -> Result<Results, ParamError> {
         res.q_valve.push(qd_old[n]);
         res.q_reservoir.push(qu_old[0]);
         res.cavity_valve.push(vol[slot][n] - v_gas0[n]);
+
+        if let Some(ref mut sf) = frames {
+            if step % stride == 0 || step == steps {
+                sf.num_frames += 1;
+                sf.frame_times.push(t as f32);
+                sf.h.extend(h_old.iter().map(|&val| val as f32));
+                for i in 0..=n {
+                    let q_mid = 0.5 * (qu_old[i] + qd_old[i]);
+                    sf.q.push(q_mid as f32);
+                    sf.cavity.push((vol[slot][i] - v_gas0[i]) as f32);
+                }
+            }
+        }
     }
 
     res.cavity_final_total = (0..=n).map(|i| vol[steps % 2][i] - v_gas0[i]).sum();
     res.h_final = h_old;
-    Ok(res)
+    Ok((res, frames))
 }
