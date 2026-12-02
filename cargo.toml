@@ -1,7 +1,7 @@
 [workspace]
-members = ["hydro_core", "hydro_viz"]
 resolver = "2"
-
-[profile.release]
-opt-level = 3
-lto = true
+members = [
+    "hydro_core",
+    "hydro_viz",
+    "hydro_wasm",
+]
