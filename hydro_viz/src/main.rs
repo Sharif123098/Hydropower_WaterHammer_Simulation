@@ -169,6 +169,20 @@ fn print_report(sc: &Scenario, r: &Results) {
     let valve_max = r.h_valve.iter().cloned().fold(f64::MIN, f64::max);
     let valve_min = r.h_valve.iter().cloned().fold(f64::MAX, f64::min);
 
+    // The stress verdict is only as good as the low-pressure physics behind the peak.
+    let shaky_cavity = p.cavity != CavityModel::None && r.had_cavitation() && !r.cavity_is_reliable();
+    let verdict = if p.cavity == CavityModel::None && r.had_cavitation() {
+        "NOT VALID: no cavity model, heads below vapour pressure"
+    } else if shaky_cavity && stress <= ALLOWABLE_STRESS_PA {
+        "UNCERTAIN: passes with this cavity model only, other models give higher pressure"
+    } else if shaky_cavity {
+        "FAIL (and the cavity peak is unreliable)"
+    } else if stress <= ALLOWABLE_STRESS_PA {
+        "OK"
+    } else {
+        "FAIL: pipe too weak for this event"
+    };
+
     println!("\n=== {} ===", sc.name);
     println!("  highest valve head      = {:8.1} m", valve_max);
     println!("  lowest valve head       = {:8.1} m", valve_min);
@@ -178,7 +192,7 @@ fn print_report(sc: &Scenario, r: &Results) {
         "  prelim. hoop stress     = {:8.1} MPa  (allowed {:.1} MPa) -> {}",
         stress / 1.0e6,
         ALLOWABLE_STRESS_PA / 1.0e6,
-        if stress <= ALLOWABLE_STRESS_PA { "OK" } else { "FAIL: pipe too weak for this event" }
+        verdict
     );
     match p.closure {
         Closure::Instant => println!("  Joukowsky rise (theory) = {:8.1} m  (first jump only)", joukowsky(r.a, v0)),
@@ -216,7 +230,7 @@ fn print_report(sc: &Scenario, r: &Results) {
     println!(
         "  mass balance error      = {:.2e} ({})",
         r.mass_balance_error(),
-        if r.had_cavitation() { "small but not tiny when cavities exist" } else { "should be tiny" }
+        if p.cavity != CavityModel::None && r.had_cavitation() { "small but not tiny when cavities exist" } else { "should be tiny" }
     );
     println!("  simulated time          = {:.3} s (asked for {:.3} s)", r.t_end_actual(), p.t_end);
 }
