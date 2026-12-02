@@ -4,4 +4,4 @@ version = "0.3.0"
 edition = "2021"
 description = "1D water hammer solver (Method of Characteristics) with gas cavities, unsteady friction, slope, tailwater and a simple turbine"
 
-[dependencies]
+[dependencies] 
