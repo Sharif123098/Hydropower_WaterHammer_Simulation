@@ -24,7 +24,7 @@ const MAX_BATCH = 1000;
 
 export function DataPanel({ params, strength, onApply }: Props) {
   const [text, setText] = useState('');
-  const [seconds, setSeconds] = useState(20);
+  const [seconds, setSeconds] = useState(1);
   const [closeTime, setCloseTime] = useState(10);
   const [resize, setResize] = useState(true);
   const [reject, setReject] = useState(true);
@@ -119,7 +119,7 @@ export function DataPanel({ params, strength, onApply }: Props) {
       <Check label="Reject load and close after last row" checked={reject} onChange={setReject} />
       <button onClick={apply}>Run as continuous gate schedule</button>
       <button onClick={batch}>Closure test for every row</button>
-      <p className="muted">Daily flows are operating points. Seconds per row compresses them in time; it does not replay real days.</p>
+      <p className="muted">At 1 s per row the data plays one row per real second at 1× speed. The gate ramps between rows, and fast changes lag in the water because of pressure waves. Daily values are compressed into seconds; this does not replay real days.</p>
       {message && <p className="warn-text">{message}</p>}
       {rows.length > 0 && (
         <>

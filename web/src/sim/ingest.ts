@@ -77,7 +77,9 @@ export function gateSchedule(base: WasmParams, flows: number[], o: GateOptions):
   const qmax = Math.max(...flows);
   let p: WasmParams = o.resize ? resizePipe(base, qmax) : { ...base };
   const points: [number, number][] = flows.map((q, i) => [i * o.secondsPerRow, q / qmax]);
-  const dataEnd = (flows.length - 1) * o.secondsPerRow;
+  // The last row is held for its full duration, like every other row.
+  const dataEnd = flows.length * o.secondsPerRow;
+  points.push([dataEnd, flows[flows.length - 1] / qmax]);
   if (o.rejectAtEnd) points.push([dataEnd + o.closeTime, 0]);
   const tail = (12 * p.length) / waveSpeed(p);
   p = { ...p, q0: flows[0], closure: { type: 'Table', points }, t_end: dataEnd + (o.rejectAtEnd ? o.closeTime : 0) + tail, n: 40, max_frames: 2000 };
