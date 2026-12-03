@@ -43,7 +43,17 @@ export function makeSite(p: WasmParams, l: Layout, size: PeltonSize) {
     return base + rise + rough * head * 0.035 * smooth(out / (corridor + 1));
   };
 
-  return { wheel, gap, water, bed, slab, house, head, reach, corridor, damTop, reservoirBed, ground };
+  /** Lowest height the camera may use: terrain, the powerhouse floor, or the tailrace surface. */
+  const floor = (x: number, z: number): number => {
+    let y = ground(x, z);
+    if (x > house.x - house.width / 2) {
+      y = Math.max(y, water);
+      if (x < house.x + house.width / 2 && Math.abs(z) < house.depth / 2) y = Math.max(y, slab);
+    }
+    return y;
+  };
+
+  return { wheel, gap, water, bed, slab, house, head, reach, corridor, damTop, reservoirBed, ground, floor };
 }
 
 export type Site = ReturnType<typeof makeSite>;

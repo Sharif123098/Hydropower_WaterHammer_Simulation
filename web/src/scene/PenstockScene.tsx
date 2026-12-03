@@ -122,11 +122,11 @@ export function PenstockScene({ params, result, runner, event }: Props) {
           {event && event.kind !== 'overspeed' && (
             <Rupture key={`${event.kind}|${event.time}|${event.s}`} event={event} layout={layout} site={site} rho={params.rho} />
           )}
-          <CameraRig shot={shot} version={version} />
+          <CameraRig shot={shot} version={version} floor={site.floor} />
         </Canvas>
         {xray && result && <Legend result={result} />}
         <CameraPad />
-        <div className="scene-note">Drag: rotate · right-drag: pan · wheel: zoom · keys: WASD / arrows, + −, Q E</div>
+        <div className="scene-note">Drag: rotate · right-drag: pan · wheel: zoom · keys: WASD / arrows, + −, Q E · Shift = faster</div>
       </div>
     </div>
   );
