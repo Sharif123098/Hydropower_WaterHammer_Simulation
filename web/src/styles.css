@@ -429,3 +429,33 @@ textarea {
     display: none;
   }
 }
+
+.manual {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid #26354d;
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.manual input[type='range'] {
+  width: 100%;
+  padding: 0;
+  margin: 6px 0 0;
+}
+
+.manual .ends {
+  display: flex;
+  justify-content: space-between;
+  color: #8b9bb4;
+  font-size: 11px;
+}
+
+.manual p {
+  margin: 0;
+}
+
+.row.two {
+  grid-template-columns: 1fr 1fr;
+}
