@@ -1,6 +1,7 @@
 import { useFrame } from '@react-three/fiber';
 import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
+import type { FailureEvent } from '../sim/failure';
 import type { SimResult, WasmParams } from '../types';
 import { G, clamp, locate, sampleField, sampleSeries } from '../sim/math';
 import { playback } from '../sim/playback';
@@ -26,21 +27,23 @@ function tubeGeometry(): THREE.BufferGeometry {
   return g;
 }
 
-function shapeTube(g: THREE.BufferGeometry, l: Layout, radiusAt: (s: number) => number) {
+function shapeTube(g: THREE.BufferGeometry, l: Layout, radiusAt: (s: number) => number, damage: (s: number) => [number, number]) {
   const pos = g.getAttribute('position') as THREE.BufferAttribute;
   const out = pos.array as Float32Array;
   for (let r = 0; r < RINGS; r++) {
     const s = r / (RINGS - 1);
     const radius = radiusAt(s);
+    const [up, side] = damage(s);
     for (let k = 0; k <= SIDES; k++) {
       const angle = (k / SIDES) * Math.PI * 2;
       const o = (r * (SIDES + 1) + k) * 3;
       out[o] = s * l.length;
-      out[o + 1] = axisY(l, s) + Math.cos(angle) * radius;
-      out[o + 2] = Math.sin(angle) * radius;
+      out[o + 1] = axisY(l, s) + Math.cos(angle) * radius * up;
+      out[o + 2] = Math.sin(angle) * radius * side;
     }
   }
   pos.needsUpdate = true;
+  g.computeVertexNormals();
 }
 
 interface Props {
@@ -48,10 +51,12 @@ interface Props {
   params: WasmParams;
   layout: Layout;
   strain: number; // 1 = true scale
+  xray: boolean;
+  event: FailureEvent | null;
 }
 
 /** Pressure heatmap wall that breathes with hoop strain, plus an outer shell showing wall thickness. */
-export function Pipe({ result, params, layout, strain }: Props) {
+export function Pipe({ result, params, layout, strain, xray, event }: Props) {
   const wall = useMemo(tubeGeometry, []);
   const shell = useMemo(tubeGeometry, []);
   const stops = useMemo(() => (result ? colorStops(result) : null), [result]);
@@ -84,18 +89,35 @@ export function Pipe({ result, params, layout, strain }: Props) {
       colors.needsUpdate = true;
     }
     const factor = (s: number) => factors[Math.round(s * (RINGS - 1))];
-    shapeTube(wall, layout, (s) => layout.radius * factor(s));
-    shapeTube(shell, layout, (s) => layout.shell * factor(s));
+    // Permanent damage at the failure point: a swollen burst section or a flattened collapsed one.
+    const hit = event && event.kind !== 'overspeed' && playback.time >= event.time - 1e-3 ? event : null;
+    const half = Math.max(layout.shell * 5, (1.6 * layout.length) / (RINGS - 1));
+    const damage = (s: number): [number, number] => {
+      if (!hit) return [1, 1];
+      const d = ((s - hit.s) * layout.length) / half;
+      const g = Math.exp(-d * d * 2);
+      return hit.kind === 'collapse' ? [1 - 0.82 * g, 1 + 0.35 * g] : [1 + 0.28 * g, 1 + 0.28 * g];
+    };
+    shapeTube(wall, layout, (s) => (xray ? layout.radius : layout.shell) * factor(s), damage);
+    shapeTube(shell, layout, (s) => layout.shell * factor(s), damage);
   });
 
   return (
     <group>
-      <mesh geometry={wall} frustumCulled={false} renderOrder={2}>
-        <meshBasicMaterial vertexColors transparent opacity={0.55} depthWrite={false} side={THREE.DoubleSide} />
-      </mesh>
-      <mesh geometry={shell} frustumCulled={false} renderOrder={3}>
-        <meshBasicMaterial color="#9fb4d1" wireframe transparent opacity={0.07} depthWrite={false} />
-      </mesh>
+      {xray ? (
+        <>
+          <mesh geometry={wall} frustumCulled={false} renderOrder={2}>
+            <meshBasicMaterial key="x" vertexColors transparent opacity={0.55} depthWrite={false} side={THREE.DoubleSide} />
+          </mesh>
+          <mesh geometry={shell} frustumCulled={false} renderOrder={3}>
+            <meshBasicMaterial color="#334155" wireframe transparent opacity={0.1} depthWrite={false} />
+          </mesh>
+        </>
+      ) : (
+        <mesh geometry={wall} frustumCulled={false}>
+          <meshStandardMaterial key="steel" color="#5d7285" metalness={0.45} roughness={0.5} side={THREE.DoubleSide} />
+        </mesh>
+      )}
     </group>
   );
 }

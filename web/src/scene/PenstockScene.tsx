@@ -1,47 +1,46 @@
-import { OrbitControls } from '@react-three/drei';
-import { Canvas, useThree } from '@react-three/fiber';
-import { ElementRef, useEffect, useMemo, useRef, useState } from 'react';
+import { Canvas } from '@react-three/fiber';
+import { useEffect, useMemo, useState } from 'react';
 import type { FailureEvent } from '../sim/failure';
 import { RunnerHistory, sizePelton } from '../sim/pelton';
+import { onTick, playback } from '../sim/playback';
 import type { SimResult, WasmParams } from '../types';
+import { CameraPad, CameraRig, Vec } from './CameraControls';
+import { Environment } from './Environment';
 import { Cavities, Particles } from './Flow';
 import { EnvelopeToggles, Hgl } from './Hgl';
 import { Legend } from './Legend';
 import { Layout, axisY, makeLayout } from './layout';
 import { Pipe } from './Pipe';
 import { Rupture } from './Rupture';
-import { Nozzle, Powerhouse, Reservoir, Supports, nozzleLength } from './Structures';
+import { Nozzle } from './Structures';
+import { Site, makeSite, nozzleLength } from './terrain';
 import { PeltonTurbine } from './Turbine';
 
-type View = 'Overview' | 'Turbine' | 'Pipe' | 'Reservoir' | 'Failure';
-type Vec = [number, number, number];
+type View = 'Overview' | 'Turbine' | 'Pipe' | 'Dam' | 'Failure';
 
-function frameView(view: View, l: Layout, head: number, wheel: number, event: FailureEvent | null): { target: Vec; position: Vec } {
-  const at = (target: Vec, d: number, lift = 0.25): { target: Vec; position: Vec } => ({
+function frameView(view: View, l: Layout, site: Site, wheel: number, event: FailureEvent | null): { target: Vec; position: Vec } {
+  const at = (target: Vec, side: number, up: number, front: number): { target: Vec; position: Vec } => ({
     target,
-    position: [target[0] + d * 0.25, target[1] + d * lift, target[2] + d],
+    position: [target[0] + side, target[1] + up, target[2] + front],
   });
-  if (view === 'Turbine') {
-    const x = l.length + nozzleLength(l) + wheel;
-    return at([x, wheel * 0.6, 0], Math.max(wheel * 6, 3));
+  if (view === 'Failure' && event) {
+    const x = event.s * l.length;
+    if (event.kind !== 'overspeed') {
+      const d = Math.max(l.radius * 30, 18);
+      return at([x, axisY(l, event.s) + d * 0.15, 0], -d * 0.5, d * 0.35, d);
+    }
   }
-  if (view === 'Pipe') return at([l.length / 2, axisY(l, 0.5), 0], l.radius * 14);
-  if (view === 'Reservoir') return at([0, head / 2, 0], Math.max(head * 2.2, l.radius * 20));
-  if (view === 'Failure' && event) return at([event.s * l.length, axisY(l, event.s), 0], l.radius * 18);
-  return at([l.length / 2, head / 3, 0], Math.max(l.length, head * 2) * 0.95);
-}
-
-function CameraRig({ shot, version }: { shot: { target: Vec; position: Vec }; version: string }) {
-  const controls = useRef<ElementRef<typeof OrbitControls>>(null);
-  const camera = useThree((s) => s.camera);
-  useEffect(() => {
-    camera.position.set(...shot.position);
-    controls.current?.target.set(...shot.target);
-    controls.current?.update();
-    // Only move the camera when the view or the geometry changes, not on every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [version, camera]);
-  return <OrbitControls ref={controls} makeDefault />;
+  if (view === 'Turbine' || (view === 'Failure' && event)) {
+    const d = Math.max(wheel * 6, 4);
+    return at([l.length + nozzleLength(l) + wheel, wheel * 0.5, 0], d * 0.35, d * 0.35, d);
+  }
+  if (view === 'Pipe') {
+    const d = Math.max(l.radius * 16, 6);
+    return at([l.length / 2, axisY(l, 0.5), 0], d * 0.5, d * 0.45, d);
+  }
+  if (view === 'Dam') return at([0, site.head * 0.45, 0], site.head * 1.7, site.head * 0.8, site.head * 1.5);
+  const span = Math.max(l.length, site.head * 2.5);
+  return at([l.length / 2, site.head * 0.2, 0], span * 0.15, span * 0.42, span * 0.72);
 }
 
 interface Props {
@@ -52,32 +51,48 @@ interface Props {
 }
 
 export function PenstockScene({ params, result, runner, event }: Props) {
-  const [view, setView] = useState<View>('Turbine');
+  const [chosen, setView] = useState<View>('Turbine');
+  const [xray, setXray] = useState(false);
   const [exaggeration, setExaggeration] = useState(1);
-  const [show, setShow] = useState<EnvelopeToggles>({ hgl: true, max: true, min: false, vapour: false });
-  const [reset, setReset] = useState(0);
+  const [show, setShow] = useState<EnvelopeToggles>({ hgl: false, max: false, min: false, vapour: false });
+  const [jump, setJump] = useState(0);
+  const view: View = chosen === 'Failure' && !event ? 'Turbine' : chosen;
   const layout = useMemo(() => makeLayout(params), [params]);
   const shown = result?.params ?? params;
   const size = useMemo(() => sizePelton(shown), [shown]);
-  const hasTurbine = shown.turbine !== null;
-  const shot = frameView(view, layout, params.h_reservoir, size.radius, event);
-  const version = [view, reset, layout.length, layout.radius, layout.zIn, size.radius, event?.time].join('|');
-  const floor = Math.min(0, layout.zIn) - Math.max(size.radius * 2.8, layout.shell * 2);
-  const grid = Math.max(layout.length * 1.6, 40);
-  const broken = event && (event.kind === 'burst' || event.kind === 'collapse' || event.kind === 'nozzle') ? event : null;
+  const site = useMemo(() => makeSite(params, layout, size), [params, layout, size]);
+  const shot = frameView(view, layout, site, size.radius, event);
+  const version = [jump, layout.length, layout.radius, layout.zIn, size.radius, site.head].join('|');
+
+  const go = (v: View) => { setView(v); setJump((n) => n + 1); };
+
+  // Fly to the damage once, at the moment it happens.
+  useEffect(() => {
+    if (!event) return;
+    let before = true;
+    return onTick(() => {
+      const now = playback.time >= event.time - 1e-3;
+      if (now && before) go('Failure');
+      before = !now;
+    });
+  }, [event]);
 
   const toggle = (key: keyof EnvelopeToggles, label: string) => (
     <label>
       <input type="checkbox" checked={show[key]} onChange={(e) => setShow({ ...show, [key]: e.target.checked })} /> {label}
     </label>
   );
+  const fog = Math.max(layout.length, site.reach) * 2;
 
   return (
     <div className="scene-wrap">
       <div className="scene-tools">
-        {(['Overview', 'Turbine', 'Pipe', 'Reservoir', ...(event ? ['Failure'] : [])] as View[]).map((v) => (
-          <button key={v} className={view === v ? 'on' : ''} onClick={() => { setView(v); setReset((n) => n + 1); }}>{v}</button>
+        {(['Overview', 'Turbine', 'Pipe', 'Dam', ...(event ? ['Failure'] : [])] as View[]).map((v) => (
+          <button key={v} className={view === v ? 'on' : ''} onClick={() => go(v)}>{v}</button>
         ))}
+        <label>
+          <input type="checkbox" checked={xray} onChange={(e) => setXray(e.target.checked)} /> Pressure X-ray
+        </label>
         <label title="1 = true scale">
           Strain ×{exaggeration} <input type="range" min={1} max={500} value={exaggeration} onChange={(e) => setExaggeration(Number(e.target.value))} />
         </label>
@@ -87,32 +102,31 @@ export function PenstockScene({ params, result, runner, event }: Props) {
         {toggle('vapour', 'vapour')}
       </div>
       <div className="scene">
-        <Canvas camera={{ fov: 45, near: 0.05, far: 200000 }} dpr={[1, 2]} gl={{ logarithmicDepthBuffer: true }}>
-          <color attach="background" args={['#080d16']} />
-          <ambientLight intensity={0.8} />
-          <hemisphereLight args={['#bfdbfe', '#1e293b', 0.8]} />
-          <directionalLight position={[100, 200, 150]} intensity={1.6} />
-          <gridHelper args={[grid, Math.min(200, Math.round(grid / 10)), '#1e293b', '#131c2b']} position={[layout.length / 2, floor, 0]} />
-          <Reservoir params={params} layout={layout} />
-          <Supports layout={layout} floor={floor} />
-          <Pipe result={result} params={params} layout={layout} strain={exaggeration} />
+        <Canvas camera={{ fov: 45, near: 0.1, far: 200000 }} dpr={[1, 2]} gl={{ logarithmicDepthBuffer: true }}>
+          <color attach="background" args={['#a9cbe8']} />
+          <fog attach="fog" args={['#a9cbe8', fog * 0.6, fog * 3]} />
+          <hemisphereLight args={['#e0f0ff', '#4a4334', 1.1]} />
+          <ambientLight intensity={0.35} />
+          <directionalLight position={[300, 500, 400]} intensity={1.9} color="#fff4e0" />
+          <Environment layout={layout} site={site} />
+          <Pipe result={result} params={params} layout={layout} strain={exaggeration} xray={xray} event={event} />
           <Nozzle result={result} params={params} layout={layout} jetDiameter={size.jetDiameter} />
-          <Powerhouse params={params} layout={layout} size={size} />
           {result && (
             <>
               <Hgl result={result} layout={layout} show={show} />
-              <Particles result={result} layout={layout} />
-              <Cavities result={result} layout={layout} />
-              {hasTurbine && (
-                <PeltonTurbine result={result} layout={layout} size={size} runner={runner} damagedAt={event?.kind === 'overspeed' ? event.time : null} />
-              )}
+              {xray && <Particles result={result} layout={layout} />}
+              {xray && <Cavities result={result} layout={layout} />}
+              <PeltonTurbine result={result} layout={layout} size={size} runner={runner} damagedAt={event?.kind === 'overspeed' ? event.time : null} />
             </>
           )}
-          {broken && <Rupture event={broken} layout={layout} rho={params.rho} />}
+          {event && event.kind !== 'overspeed' && (
+            <Rupture key={`${event.kind}|${event.time}|${event.s}`} event={event} layout={layout} site={site} rho={params.rho} />
+          )}
           <CameraRig shot={shot} version={version} />
         </Canvas>
-        {result && <Legend result={result} />}
-        <div className="scene-note">1 unit = 1 m. Figure is 1.75 m tall. Pelton wheel is sized from head, flow and rpm.</div>
+        {xray && result && <Legend result={result} />}
+        <CameraPad />
+        <div className="scene-note">Drag: rotate · right-drag: pan · wheel: zoom · keys: WASD / arrows, + −, Q E</div>
       </div>
     </div>
   );
