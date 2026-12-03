@@ -12,6 +12,8 @@ interface Props {
   onChange: (p: WasmParams) => void;
   onPreset: (id: string) => void;
   children?: ReactNode;
+  manual: ReactNode | null; // set while the valve is under manual control
+  onManual: () => void;
 }
 
 function newClosure(type: WasmClosure['type'], p: WasmParams): WasmClosure {
@@ -22,7 +24,7 @@ function newClosure(type: WasmClosure['type'], p: WasmParams): WasmClosure {
   return { type: 'Instant' };
 }
 
-export function Sidebar({ params: p, defaults, preset, onChange, onPreset, children }: Props) {
+export function Sidebar({ params: p, defaults, preset, onChange, onPreset, children, manual, onManual }: Props) {
   const set = (patch: Partial<WasmParams>) => onChange({ ...p, ...patch });
   /** Geometry edits switch the thick-wall formulas on automatically when D/e drops below 25. */
   const geometry = (patch: Partial<WasmParams>) => {
@@ -87,7 +89,9 @@ export function Sidebar({ params: p, defaults, preset, onChange, onPreset, child
       </Group>
 
       <Group title="Valve closure" open>
-        <Select label="Law" value={c.type} options={['Instant', 'Linear', 'Power', 'Table'] as const} onChange={(type) => set({ closure: newClosure(type, p) })} />
+        <Select label="Law" value={manual ? 'Manual' : c.type} options={['Instant', 'Linear', 'Power', 'Table', 'Manual'] as const} onChange={(type) => (type === 'Manual' ? onManual() : set({ closure: newClosure(type, p) }))} />
+        {manual}
+        {!manual && (<>
         {(c.type === 'Linear' || c.type === 'Power') && (
           <Num label="Closing time" unit="s" value={c.t_close} onChange={(t_close) => set({ closure: { ...c, t_close } })} />
         )}
@@ -109,6 +113,7 @@ export function Sidebar({ params: p, defaults, preset, onChange, onPreset, child
             </button>
           </>
         )}
+        </>)}
       </Group>
 
       <Group title="Solver & physics">

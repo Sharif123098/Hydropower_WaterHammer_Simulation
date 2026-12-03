@@ -1,5 +1,5 @@
 import { useFrame } from '@react-three/fiber';
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { SimResult } from '../types';
 import { G, cumulative, sampleSeries } from '../sim/math';
@@ -7,8 +7,11 @@ import type { PeltonSize, RunnerHistory } from '../sim/pelton';
 import { playback } from '../sim/playback';
 import type { Layout } from './layout';
 import { nozzleLength } from './terrain';
+import { Machine } from './Machine';
+import { bucketGeometry } from './runnerGeometry';
+import { Bolts, Steel } from './parts';
 
-const DROPS = 700;
+const DROPS = 2200;
 
 interface Props {
   result: SimResult;
@@ -22,7 +25,7 @@ interface Props {
 export function PeltonTurbine({ result, layout, size, runner, damagedAt }: Props) {
   const wheel = useRef<THREE.Group>(null);
   const buckets = useRef<(THREE.Group | null)[]>([]);
-  const jet = useRef<THREE.Mesh>(null);
+  const jet = useRef<THREE.Group>(null);
   const drops = useRef<THREE.InstancedMesh>(null);
   const flight = useRef(0);
   const clock = useRef(0);
@@ -33,6 +36,10 @@ export function PeltonTurbine({ result, layout, size, runner, damagedAt }: Props
   const idle = useMemo(() => cumulative(result.time, result.q_valve), [result]);
   const R = size.radius;
   const cup = size.bucketWidth / 4;
+  const bucket = useMemo(() => bucketGeometry({ halfWidth: cup * 2, height: cup * 1.4, depth: cup * 0.95 }), [cup]);
+  useEffect(() => () => bucket.dispose(), [bucket]);
+  const up = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const velocity = useMemo(() => new THREE.Vector3(), []);
   const start = layout.length + nozzleLength(layout);
   const hubX = start + (R + size.bucketWidth / 2) * 1.2; // the jet is tangent to the pitch circle below the hub
 
@@ -85,7 +92,7 @@ export function PeltonTurbine({ result, layout, size, runner, damagedAt }: Props
     const dj = vj > 0.1 ? Math.sqrt((4 * q) / (Math.PI * vj)) : 0;
     if (jet.current) {
       jet.current.visible = dj > size.jetDiameter * 0.02;
-      jet.current.scale.set(dj / 2, 1, dj / 2);
+      jet.current.scale.set(1, dj / 2, dj / 2);
     }
     const m = drops.current;
     if (!m) return;
@@ -94,17 +101,23 @@ export function PeltonTurbine({ result, layout, size, runner, damagedAt }: Props
     // Velocity leaving the bucket (momentum theory with a 15 degree exit angle).
     const vx = u - 0.9 * Math.max(vj - u, 0) * 0.966;
     const life = Math.sqrt((2 * R * 2) / G);
+    const slip = Math.max(vj - u, 0);
     for (let k = 0; k < DROPS; k++) {
       const seed = (k * 0.61803398875) % 1;
-      const age = ((clock.current / life + k / DROPS) % 1) * life;
+      const seed2 = (k * 0.75487766625) % 1;
+      const seed3 = (k * 0.56984029099) % 1;
+      const age = ((clock.current / life + seed3) % 1) * life * 0.7;
       const side = k % 2 ? 1 : -1;
-      dummy.position.set(
-        hubX + vx * age * (0.5 + 0.5 * seed),
-        -0.5 * G * age * age + (seed - 0.5) * dj,
-        side * (cup + age * Math.max(vj - u, 0) * 0.25 * (0.4 + seed)),
-      );
-      const outside = Math.abs(dummy.position.x - hubX) > R * 3.5 || dummy.position.y < -R * 2.4;
-      dummy.scale.setScalar(dj > 0 && !outside ? dj * 0.09 : 0);
+      const sx = vx * (0.35 + 0.8 * seed) + (seed2 - 0.5) * slip * 0.35;
+      const sy = (seed2 - 0.65) * vj * 0.12;
+      const sz = side * slip * (0.12 + 0.3 * seed);
+      dummy.position.set(hubX + sx * age, sy * age - 0.5 * G * age * age + (seed - 0.5) * dj, side * cup * 2 + sz * age);
+      const outside = Math.abs(dummy.position.x - hubX) > R * 2.6 || dummy.position.y < -R * 2.4 || Math.abs(dummy.position.z) > R * 2.4;
+      const grain = dj > 0 && !outside ? dj * (0.025 + 0.05 * seed2) : 0;
+      velocity.set(sx, sy - G * age, sz);
+      const pace = velocity.length();
+      if (pace > 1e-6) dummy.quaternion.setFromUnitVectors(up, velocity.divideScalar(pace));
+      dummy.scale.set(grain, grain * (1 + pace * 0.18), grain);
       dummy.updateMatrix();
       m.setMatrixAt(k, dummy.matrix);
     }
@@ -112,17 +125,23 @@ export function PeltonTurbine({ result, layout, size, runner, damagedAt }: Props
   });
 
   const jetLength = hubX - start;
-  const color = '#b8893f';
 
   return (
     <group>
-      <mesh ref={jet} position={[start + jetLength / 2, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[1, 1, jetLength, 20]} />
-        <meshStandardMaterial color="#7dd3fc" emissive="#1d4ed8" emissiveIntensity={0.4} transparent opacity={0.8} />
-      </mesh>
+      {/* Jet: dense glassy core inside a faint aerated sheath. */}
+      <group ref={jet} position={[start + jetLength / 2, 0, 0]}>
+        <mesh rotation={[0, 0, Math.PI / 2]}>
+          <cylinderGeometry args={[0.9, 0.97, jetLength, 32, 1, true]} />
+          <meshStandardMaterial color="#9fdcff" emissive="#2575b8" emissiveIntensity={0.45} metalness={0.2} roughness={0.08} transparent opacity={0.85} />
+        </mesh>
+        <mesh rotation={[0, 0, Math.PI / 2]}>
+          <cylinderGeometry args={[1.18, 1.02, jetLength, 32, 1, true]} />
+          <meshBasicMaterial color="#e8f7ff" transparent opacity={0.22} depthWrite={false} />
+        </mesh>
+      </group>
       <instancedMesh ref={drops} args={[undefined, undefined, DROPS]} frustumCulled={false}>
         <sphereGeometry args={[1, 6, 4]} />
-        <meshBasicMaterial color="#bae6fd" />
+        <meshStandardMaterial color="#e6f6ff" emissive="#6aa6cc" emissiveIntensity={0.4} transparent opacity={0.75} />
       </instancedMesh>
       <group position={[hubX, R, 0]}>
         <instancedMesh ref={smoke} args={[undefined, undefined, 60]} frustumCulled={false}>
@@ -134,43 +153,64 @@ export function PeltonTurbine({ result, layout, size, runner, damagedAt }: Props
           <meshBasicMaterial color="#ffb21e" />
         </instancedMesh>
         <group ref={wheel}>
-          <mesh rotation={[Math.PI / 2, 0, 0]}>
-            <cylinderGeometry args={[R * 0.82, R * 0.82, cup * 0.8, 48]} />
-            <meshStandardMaterial color="#aab6c8" metalness={0.8} roughness={0.3} />
-          </mesh>
-          <mesh rotation={[Math.PI / 2, 0, 0]}>
-            <cylinderGeometry args={[R * 0.22, R * 0.22, cup * 3, 32]} />
-            <meshStandardMaterial color="#64748b" metalness={0.8} roughness={0.35} />
-          </mesh>
+          <Disc R={R} cup={cup} />
           {Array.from({ length: size.buckets }, (_, i) => (
             <group key={i} ref={(g) => { buckets.current[i] = g; }}>
-              <mesh position={[0, cup * 0.9, 0]}>
-                <boxGeometry args={[cup * 0.5, cup * 1.8, cup * 0.45]} />
-                <meshStandardMaterial color={color} metalness={0.7} roughness={0.35} />
+              <mesh geometry={bucket}>
+                <meshStandardMaterial color="#c7cdd4" metalness={0.92} roughness={0.24} side={THREE.DoubleSide} />
               </mesh>
-              {[-1, 1].map((side) => (
-                <mesh key={side} position={[0, 0, side * cup]} scale={[0.8, 1.15, 1]}>
-                  <sphereGeometry args={[cup, 18, 12, Math.PI / 2, Math.PI]} />
-                  <meshStandardMaterial color={color} metalness={0.75} roughness={0.3} side={THREE.DoubleSide} />
+              {/* Root lug with its two fixing bolts, joining the bucket to the disc. */}
+              <mesh position={[cup * 0.4, cup * 1.75, 0]}>
+                <boxGeometry args={[cup * 0.75, cup * 1.25, cup * 1.05]} />
+                <Steel color="#aeb6c0" metal={0.9} rough={0.3} />
+              </mesh>
+              {[1.5, 2.1].map((h) => (
+                <mesh key={h} position={[cup * 0.4, cup * h, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                  <cylinderGeometry args={[cup * 0.16, cup * 0.16, cup * 1.35, 6]} />
+                  <Steel color="#475569" />
                 </mesh>
               ))}
             </group>
           ))}
         </group>
-        <mesh position={[0, 0, -R * 0.9]} rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[R * 0.1, R * 0.1, R * 1.8, 20]} />
-          <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.25} />
-        </mesh>
-        <mesh position={[0, 0, -R * 2.1]} rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[R * 0.8, R * 0.8, R * 0.9, 40]} />
-          <meshStandardMaterial color="#2563eb" metalness={0.45} roughness={0.5} />
-        </mesh>
-        {/* Back half of the casing only, so the runner stays visible. */}
-        <mesh position={[0, 0, -cup * 2.6]} rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[R * 1.38, R * 1.38, cup * 0.2, 48, 1, false]} />
-          <meshStandardMaterial color="#334155" transparent opacity={0.45} />
-        </mesh>
+        <Machine R={R} cup={cup} />
       </group>
+    </group>
+  );
+}
+
+/** Forged runner disc with a thick rim, relief step, hub flange and bolt circles. Axis along z. */
+function Disc({ R, cup }: { R: number; cup: number }) {
+  const geometry = useMemo(() => {
+    const outer = Math.max(R - cup * 1.55, R * 0.45);
+    const profile: [number, number][] = [
+      [0.001, cup * 0.95], [R * 0.2, cup * 0.95], [R * 0.26, cup * 0.45], [outer * 0.78, cup * 0.3], [outer * 0.86, cup * 0.5], [outer, cup * 0.5],
+      [outer, -cup * 0.5], [outer * 0.86, -cup * 0.5], [outer * 0.78, -cup * 0.3], [R * 0.26, -cup * 0.45], [R * 0.2, -cup * 0.95], [0.001, -cup * 0.95],
+    ];
+    const g = new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 72);
+    g.rotateX(Math.PI / 2);
+    return g;
+  }, [R, cup]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  const outer = Math.max(R - cup * 1.55, R * 0.45);
+  return (
+    <group>
+      <mesh geometry={geometry}>
+        <Steel color="#8f9aa8" metal={0.88} rough={0.32} />
+      </mesh>
+      <group rotation={[0, Math.PI / 2, 0]}>
+        <Bolts radius={R * 0.15} count={12} size={R * 0.022} length={cup * 2.25} />
+        <Bolts radius={outer * 0.93} count={36} size={R * 0.012} length={cup * 1.15} />
+      </group>
+      {/* Shaft nut and a key mark that makes rotation easy to follow. */}
+      <mesh position={[0, 0, cup * 1.15]} rotation={[Math.PI / 2, 0, 0]}>
+        <cylinderGeometry args={[R * 0.085, R * 0.1, cup * 0.55, 6]} />
+        <Steel color="#475569" />
+      </mesh>
+      <mesh position={[0, outer * 0.55, cup * 0.45]}>
+        <boxGeometry args={[R * 0.035, outer * 0.28, cup * 0.12]} />
+        <meshStandardMaterial color="#dc2626" />
+      </mesh>
     </group>
   );
 }
