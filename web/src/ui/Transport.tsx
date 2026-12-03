@@ -4,7 +4,7 @@ import { onTick, playback, seek, togglePlay } from '../sim/playback';
 import { valveOpening } from '../sim/math';
 import type { SimResult } from '../types';
 
-const SPEEDS = [0.05, 0.1, 0.25, 0.5, 1, 2];
+const SPEEDS = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20];
 
 export function Transport({ result }: { result: SimResult | null }) {
   const slider = useRef<HTMLInputElement>(null);
@@ -18,6 +18,7 @@ export function Transport({ result }: { result: SimResult | null }) {
       onTick(() => {
         // React bails out when the value is unchanged, so this does not re-render every frame.
         setPlaying(playback.playing);
+        setLoop(playback.loop);
         if (slider.current) slider.current.value = String(playback.duration ? playback.time / playback.duration : 0);
         if (clock.current) {
           const tau = result ? valveOpening(result.params.closure, playback.time) : 1;

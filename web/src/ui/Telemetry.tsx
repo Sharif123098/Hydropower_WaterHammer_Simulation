@@ -13,7 +13,7 @@ export function Telemetry({ result, error, running }: { result: SimResult | null
           ['Joukowsky ΔH', `${s.joukowsky_head.toFixed(1)} m`],
           ['Peak gauge', `${(s.peak_pressure_pa / 1e6).toFixed(3)} MPa`],
           ['Min gauge', `${(s.min_pressure_pa / 1e6).toFixed(3)} MPa`],
-          ['Max speed rise', result.params.turbine ? `+${(s.max_speed_rise * 100).toFixed(1)} %` : 'n/a'],
+          ['Speed rise (solver)', result.params.turbine && result.params.closure.type !== 'Table' ? `+${(s.max_speed_rise * 100).toFixed(1)} %` : 'n/a'],
           ['Mass balance error', s.mass_balance_error.toExponential(2)],
         ]
       : [];

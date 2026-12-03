@@ -4,11 +4,9 @@ import * as THREE from 'three';
 import type { SimResult } from '../types';
 import { clamp, locate, sampleField } from '../sim/math';
 import { playback } from '../sim/playback';
-import { Layout, PIPE_UNITS, axisY } from './layout';
+import { Layout, axisY } from './layout';
 
-const SLOTS = 60;
 const LANES: [number, number][] = [[0, 0], [0.5, 0], [-0.25, 0.43], [-0.25, -0.43]];
-const COUNT = SLOTS * LANES.length;
 const MAX_POCKETS = 600;
 
 /** Running integral of Q at every node, so particle positions are exact when scrubbing. */
@@ -28,25 +26,28 @@ export function Particles({ result, layout }: { result: SimResult; layout: Layou
   const integral = useMemo(() => flowIntegral(result), [result]);
   const dummy = useMemo(() => new THREE.Object3D(), []);
 
+  const slots = Math.round(clamp(layout.length / (2.4 * layout.radius), 20, 1500));
+  const total = slots * LANES.length;
+
   useFrame(() => {
     const m = mesh.current;
     if (!m) return;
     const nodes = result.summary.num_nodes;
     const frame = locate(result.frame_times, playback.time);
     const q0 = result.params.q0;
-    // Visual drift: at steady flow a chevron covers 15% of the pipe in one wave travel time L/a.
-    const gain = (0.15 * result.summary.a) / result.params.length / q0;
-    const slope = Math.atan2(-layout.zIn, PIPE_UNITS);
-    const size = layout.radius * 0.22;
-    for (let k = 0; k < COUNT; k++) {
+    // True velocity: displacement in metres is the integral of Q divided by the pipe area.
+    const spacing = layout.length / slots;
+    const slope = Math.atan2(-layout.zIn, layout.length);
+    const size = layout.radius * 0.12;
+    for (let k = 0; k < total; k++) {
       const lane = k % LANES.length;
-      const home = (Math.floor(k / LANES.length) + lane / LANES.length) / SLOTS;
-      const travelled = sampleField(integral, nodes, frame, home) * gain * SLOTS;
+      const home = (Math.floor(k / LANES.length) + lane / LANES.length) / slots;
+      const travelled = sampleField(integral, nodes, frame, home) / result.summary.area / spacing;
       const shift = travelled - Math.floor(travelled);
-      const s = (home + shift / SLOTS) % 1;
+      const s = (home + shift / slots) % 1;
       const rel = sampleField(result.q_frames, nodes, frame, s) / q0;
       dummy.position.set(
-        s * PIPE_UNITS,
+        s * layout.length,
         axisY(layout, s) + LANES[lane][0] * layout.radius,
         LANES[lane][1] * layout.radius,
       );
@@ -61,7 +62,7 @@ export function Particles({ result, layout }: { result: SimResult; layout: Layou
   });
 
   return (
-    <instancedMesh ref={mesh} args={[undefined, undefined, COUNT]} frustumCulled={false}>
+    <instancedMesh ref={mesh} key={total} args={[undefined, undefined, total]} frustumCulled={false}>
       <coneGeometry args={[1, 1, 8]} />
       <meshBasicMaterial color="#e8fbff" />
     </instancedMesh>
@@ -92,10 +93,14 @@ export function Cavities({ result, layout }: { result: SimResult; layout: Layout
         }
       }
       const fraction = volume / result.summary.reach_volume;
-      const size = fraction > 1e-4 ? layout.radius * clamp(1.6 * Math.cbrt(fraction), 0.08, 1) : 0;
+      // Sphere of the same volume; once it fills the bore it stretches along the pipe.
+      const sphere = Math.cbrt((3 * Math.max(volume, 0)) / (4 * Math.PI));
+      const size = fraction > 1e-4 ? Math.min(sphere, layout.radius * 0.95) : 0;
+      const stretch = size > 0 ? Math.max(1, (sphere / size) ** 3) : 1;
       const s = node / (nodes - 1);
-      dummy.position.set(s * PIPE_UNITS, axisY(layout, s) + layout.radius * 0.35, 0);
-      dummy.scale.setScalar(size);
+      dummy.position.set(s * layout.length, axisY(layout, s), 0);
+      dummy.rotation.set(0, 0, Math.atan2(-layout.zIn, layout.length));
+      dummy.scale.set(size * stretch, size, size);
       dummy.updateMatrix();
       m.setMatrixAt(k, dummy.matrix);
     }

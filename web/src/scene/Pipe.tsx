@@ -5,7 +5,7 @@ import type { SimResult, WasmParams } from '../types';
 import { G, clamp, locate, sampleField, sampleSeries } from '../sim/math';
 import { playback } from '../sim/playback';
 import { colorAt, colorStops } from './color';
-import { Layout, PIPE_UNITS, axisY } from './layout';
+import { Layout, axisY } from './layout';
 
 const RINGS = 241;
 const SIDES = 28;
@@ -35,7 +35,7 @@ function shapeTube(g: THREE.BufferGeometry, l: Layout, radiusAt: (s: number) => 
     for (let k = 0; k <= SIDES; k++) {
       const angle = (k / SIDES) * Math.PI * 2;
       const o = (r * (SIDES + 1) + k) * 3;
-      out[o] = s * PIPE_UNITS;
+      out[o] = s * l.length;
       out[o + 1] = axisY(l, s) + Math.cos(angle) * radius;
       out[o + 2] = Math.sin(angle) * radius;
     }
@@ -47,7 +47,7 @@ interface Props {
   result: SimResult | null;
   params: WasmParams;
   layout: Layout;
-  strain: number; // visual exaggeration factor, 0 = off
+  strain: number; // 1 = true scale
 }
 
 /** Pressure heatmap wall that breathes with hoop strain, plus an outer shell showing wall thickness. */

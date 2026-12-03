@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import type { SimResult } from '../types';
 import { locate, sampleField, sampleSeries } from '../sim/math';
 import { playback } from '../sim/playback';
-import { Layout, PIPE_UNITS, axisY } from './layout';
+import { Layout, axisY } from './layout';
 
 const POINTS = 241;
 
@@ -43,7 +43,7 @@ export function Hgl({ result, layout, show }: { result: SimResult; layout: Layou
       Array.from({ length: POINTS }, (_, i) => {
         const s = i / (POINTS - 1);
         const h = sampleSeries(result.x, values, s * result.params.length);
-        return [s * PIPE_UNITS, h * layout.sy, 0] as [number, number, number];
+        return [s * layout.length, h, 0] as [number, number, number];
       });
     return { max: build(result.h_max), min: build(result.h_min), vapour: build(result.h_vapour) };
   }, [result, layout]);
@@ -54,10 +54,10 @@ export function Hgl({ result, layout, show }: { result: SimResult; layout: Layou
     const b = crest.geometry.getAttribute('position') as THREE.BufferAttribute;
     for (let i = 0; i < POINTS; i++) {
       const s = i / (POINTS - 1);
-      const y = sampleField(result.h_frames, result.summary.num_nodes, frame, s) * layout.sy;
-      a.setXYZ(2 * i, s * PIPE_UNITS, axisY(layout, s), 0);
-      a.setXYZ(2 * i + 1, s * PIPE_UNITS, y, 0);
-      b.setXYZ(i, s * PIPE_UNITS, y, 0);
+      const y = sampleField(result.h_frames, result.summary.num_nodes, frame, s);
+      a.setXYZ(2 * i, s * layout.length, axisY(layout, s), 0);
+      a.setXYZ(2 * i + 1, s * layout.length, y, 0);
+      b.setXYZ(i, s * layout.length, y, 0);
     }
     a.needsUpdate = true;
     b.needsUpdate = true;
@@ -75,7 +75,7 @@ export function Hgl({ result, layout, show }: { result: SimResult; layout: Layou
       )}
       {show.max && <Line points={lines.max} color="#ffb02e" lineWidth={1.5} />}
       {show.min && <Line points={lines.min} color="#7f8cff" lineWidth={1.5} />}
-      {show.vapour && <Line points={lines.vapour} color="#ff4d5e" lineWidth={1.5} dashed dashSize={0.5} gapSize={0.3} />}
+      {show.vapour && <Line points={lines.vapour} color="#ff4d5e" lineWidth={1.5} dashed dashSize={layout.length / 80} gapSize={layout.length / 130} />}
     </group>
   );
 }

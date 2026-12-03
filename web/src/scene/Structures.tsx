@@ -1,99 +1,113 @@
 import { useFrame } from '@react-three/fiber';
-import { useMemo, useRef } from 'react';
+import { useRef } from 'react';
 import type * as THREE from 'three';
 import type { SimResult, WasmParams } from '../types';
-import { cumulative, sampleSeries, valveOpening } from '../sim/math';
+import { sampleSeries, valveOpening } from '../sim/math';
+import type { PeltonSize } from '../sim/pelton';
 import { playback } from '../sim/playback';
-import { Layout, PIPE_UNITS } from './layout';
+import { Layout, axisY } from './layout';
 
-function WaterBlock({ x, floor, surface, width, depth }: { x: number; floor: number; surface: number; width: number; depth: number }) {
-  const height = Math.max(surface - floor, 0.02);
+export const nozzleLength = (l: Layout) => Math.max(l.radius * 2.2, 0.05);
+
+export function Reservoir({ params, layout }: { params: WasmParams; layout: Layout }) {
+  const floor = layout.zIn - layout.shell * 2;
+  const depth = Math.max(params.h_reservoir - floor, 0.05);
+  const size = Math.max(depth * 0.8, layout.radius * 12);
   return (
-    <group>
-      <mesh position={[x, floor + height / 2, 0]}>
-        <boxGeometry args={[width, height, depth]} />
-        <meshStandardMaterial color="#1f7ae0" transparent opacity={0.32} depthWrite={false} />
+    <group position={[-size / 2, 0, 0]}>
+      <mesh position={[0, floor + depth / 2, 0]}>
+        <boxGeometry args={[size, depth, size]} />
+        <meshStandardMaterial color="#1f7ae0" transparent opacity={0.3} depthWrite={false} />
       </mesh>
-      <mesh position={[x, floor - 0.15, 0]}>
-        <boxGeometry args={[width + 0.3, 0.3, depth + 0.3]} />
+      <mesh position={[0, floor - size * 0.02, 0]}>
+        <boxGeometry args={[size * 1.05, size * 0.04, size * 1.05]} />
         <meshStandardMaterial color="#4a5568" />
       </mesh>
     </group>
   );
 }
 
-export function Reservoir({ params, layout }: { params: WasmParams; layout: Layout }) {
+/** Concrete saddle supports every few diameters, which also gives a sense of scale. */
+export function Supports({ layout, floor }: { layout: Layout; floor: number }) {
+  const count = Math.min(80, Math.max(3, Math.round(layout.length / (20 * layout.radius))));
   return (
-    <WaterBlock x={-2.2} floor={layout.zIn - layout.shell} surface={params.h_reservoir * layout.sy} width={4.4} depth={6} />
-  );
-}
-
-export function Tailwater({ params, layout }: { params: WasmParams; layout: Layout }) {
-  const floor = Math.min(-layout.shell - 1.2, params.tailwater * layout.sy - 0.2);
-  return <WaterBlock x={PIPE_UNITS + 4.2} floor={floor} surface={params.tailwater * layout.sy} width={4.4} depth={5} />;
-}
-
-/** Gate that slides down across the pipe end as the opening tau(t) falls. */
-export function Valve({ result, params, layout }: { result: SimResult | null; params: WasmParams; layout: Layout }) {
-  const gate = useRef<THREE.Mesh>(null);
-  const jet = useRef<THREE.Mesh>(null);
-  const r = Math.max(layout.shell, 0.15);
-
-  useFrame(() => {
-    const tau = valveOpening((result?.params ?? params).closure, playback.time);
-    if (gate.current) gate.current.position.y = tau * 2 * r;
-    if (jet.current) {
-      const flow = result ? Math.max(0, sampleSeries(result.time, result.q_valve, playback.time) / result.params.q0) : 1;
-      jet.current.visible = flow > 0.01;
-      jet.current.scale.set(1, Math.min(flow, 1.5), Math.min(flow, 1.5));
-    }
-  });
-
-  return (
-    <group position={[PIPE_UNITS, 0, 0]}>
-      {[-1, 1].map((side) => (
-        <mesh key={side} position={[0.35, r, side * r * 1.35]}>
-          <boxGeometry args={[0.5, r * 4.4, r * 0.25]} />
-          <meshStandardMaterial color="#64748b" />
-        </mesh>
-      ))}
-      <mesh ref={gate}>
-        <boxGeometry args={[0.22, r * 2.1, r * 2.4]} />
-        <meshStandardMaterial color="#f59e0b" metalness={0.4} roughness={0.4} />
-      </mesh>
-      <mesh ref={jet} position={[1.4, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[layout.radius * 0.35, layout.radius * 0.5, 2, 12]} />
-        <meshBasicMaterial color="#59c3ff" transparent opacity={0.45} depthWrite={false} />
-      </mesh>
+    <group>
+      {Array.from({ length: count }, (_, i) => {
+        const s = (i + 0.5) / count;
+        const top = axisY(layout, s) - layout.shell;
+        const h = Math.max(top - floor, 0.01);
+        return (
+          <mesh key={i} position={[s * layout.length, floor + h / 2, 0]}>
+            <boxGeometry args={[layout.radius * 0.7, h, layout.radius * 2.2]} />
+            <meshStandardMaterial color="#6b7280" />
+          </mesh>
+        );
+      })}
     </group>
   );
 }
 
-export function TurbineRunner({ result, layout }: { result: SimResult; layout: Layout }) {
-  const wheel = useRef<THREE.Group>(null);
-  const turns = useMemo(() => cumulative(result.time, result.speed_ratio), [result]);
-  const size = Math.max(layout.shell * 1.8, 0.5);
-
+/** Nozzle with a moving needle (the solver's valve): the needle plugs the outlet as tau falls. */
+export function Nozzle({ result, params, layout, jetDiameter }: { result: SimResult | null; params: WasmParams; layout: Layout; jetDiameter: number }) {
+  const needle = useRef<THREE.Group>(null);
+  const len = nozzleLength(layout);
+  const outlet = Math.min(jetDiameter * 0.62, layout.radius);
   useFrame(() => {
-    // Visual rate: one revolution per simulated second at rated speed.
-    if (wheel.current) wheel.current.rotation.x = -2 * Math.PI * sampleSeries(result.time, turns, playback.time);
+    const tau = valveOpening((result?.params ?? params).closure, playback.time);
+    if (needle.current) needle.current.position.x = len - outlet * 1.2 - tau * outlet * 2;
   });
-
   return (
-    <group position={[PIPE_UNITS + 1.7, 0, 0]}>
-      <group ref={wheel}>
-        <mesh rotation={[0, 0, Math.PI / 2]}>
-          <cylinderGeometry args={[size * 0.28, size * 0.28, 0.7, 20]} />
-          <meshStandardMaterial color="#cbd5e1" metalness={0.6} roughness={0.35} />
+    <group position={[layout.length, 0, 0]}>
+      <mesh position={[len / 2, 0, 0]} rotation={[0, 0, -Math.PI / 2]}>
+        <cylinderGeometry args={[outlet, layout.shell, len, 32, 1, true]} />
+        <meshStandardMaterial color="#8795ab" metalness={0.7} roughness={0.35} transparent opacity={0.55} side={2} />
+      </mesh>
+      <mesh rotation={[0, 0, Math.PI / 2]}>
+        <cylinderGeometry args={[layout.shell * 1.18, layout.shell * 1.18, layout.radius * 0.18, 32, 1, true]} />
+        <meshStandardMaterial color="#475569" metalness={0.6} side={2} />
+      </mesh>
+      <group ref={needle}>
+        <mesh rotation={[0, 0, -Math.PI / 2]} position={[outlet * 1.2, 0, 0]}>
+          <coneGeometry args={[outlet * 0.9, outlet * 2.4, 24]} />
+          <meshStandardMaterial color="#f59e0b" metalness={0.7} roughness={0.3} />
         </mesh>
-        {Array.from({ length: 10 }, (_, i) => (
-          <group key={i} rotation={[(i / 10) * Math.PI * 2, 0, 0]}>
-            <mesh position={[0, size * 0.62, 0]} rotation={[0, 0.5, 0]}>
-              <boxGeometry args={[0.45, size * 0.75, 0.08]} />
-              <meshStandardMaterial color={i === 0 ? '#ef4444' : '#e2a84b'} metalness={0.5} roughness={0.4} />
-            </mesh>
-          </group>
-        ))}
+        <mesh rotation={[0, 0, Math.PI / 2]} position={[-len * 0.35, 0, 0]}>
+          <cylinderGeometry args={[outlet * 0.22, outlet * 0.22, len * 0.7, 12]} />
+          <meshStandardMaterial color="#b45309" metalness={0.6} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
+/** Powerhouse pit with tailwater and a 1.75 m person for scale. */
+export function Powerhouse({ params, layout, size }: { params: WasmParams; layout: Layout; size: PeltonSize }) {
+  const R = size.radius + size.bucketWidth / 2;
+  const width = Math.max(R * 7, 5);
+  const x = layout.length + nozzleLength(layout) + R * 1.2;
+  const floor = -R * 1.2;
+  // A Pelton wheel runs in air: water is never drawn above the pit level under the buckets.
+  const water = Math.min(params.tailwater, floor + size.radius * 0.3);
+  const waterFloor = floor - size.radius;
+  return (
+    <group position={[x, 0, 0]}>
+      <mesh position={[0, (water + waterFloor) / 2, 0]}>
+        <boxGeometry args={[width, Math.max(water - waterFloor, 0.02), width * 0.7]} />
+        <meshStandardMaterial color="#1f7ae0" transparent opacity={0.45} depthWrite={false} />
+      </mesh>
+      <mesh position={[0, waterFloor - 0.1, 0]}>
+        <boxGeometry args={[width * 1.1, 0.2, width * 0.8]} />
+        <meshStandardMaterial color="#4a5568" />
+      </mesh>
+      <group position={[width * 0.65, waterFloor, width * 0.2]}>
+        <mesh position={[0, 0.75, 0]}>
+          <capsuleGeometry args={[0.22, 1.0, 4, 10]} />
+          <meshStandardMaterial color="#fbbf24" />
+        </mesh>
+        <mesh position={[0, 1.6, 0]}>
+          <sphereGeometry args={[0.15, 16, 12]} />
+          <meshStandardMaterial color="#fcd9b6" />
+        </mesh>
       </group>
     </group>
   );

@@ -1,6 +1,8 @@
 import { PRESETS } from '../sim/presets';
 import { waveSpeed } from '../sim/math';
+import { sizePelton } from '../sim/pelton';
 import type { WasmCavity, WasmClosure, WasmParams, WasmUnsteady } from '../types';
+import { ReactNode } from 'react';
 import { Check, Group, Num, Select } from './fields';
 
 interface Props {
@@ -9,6 +11,7 @@ interface Props {
   preset: string;
   onChange: (p: WasmParams) => void;
   onPreset: (id: string) => void;
+  children?: ReactNode;
 }
 
 function newClosure(type: WasmClosure['type'], p: WasmParams): WasmClosure {
@@ -19,7 +22,7 @@ function newClosure(type: WasmClosure['type'], p: WasmParams): WasmClosure {
   return { type: 'Instant' };
 }
 
-export function Sidebar({ params: p, defaults, preset, onChange, onPreset }: Props) {
+export function Sidebar({ params: p, defaults, preset, onChange, onPreset, children }: Props) {
   const set = (patch: Partial<WasmParams>) => onChange({ ...p, ...patch });
   /** Geometry edits switch the thick-wall formulas on automatically when D/e drops below 25. */
   const geometry = (patch: Partial<WasmParams>) => {
@@ -57,6 +60,8 @@ export function Sidebar({ params: p, defaults, preset, onChange, onPreset }: Pro
       {note && <p className="muted">{note}</p>}
       <button onClick={() => onPreset('')}>Restore Rust defaults</button>
 
+      {children}
+
       <Group title="Geometry & pipe" open>
         <Num label="Length" unit="m" value={p.length} onChange={(length) => set({ length })} />
         <Num label="Diameter" unit="m" value={p.diameter} onChange={(diameter) => geometry({ diameter })} />
@@ -91,7 +96,8 @@ export function Sidebar({ params: p, defaults, preset, onChange, onPreset }: Pro
         )}
         {c.type === 'Table' && (
           <>
-            {c.points.map(([t, tau], i) => (
+            {c.points.length > 30 && <p className="muted">{c.points.length} points (imported data). Editing rows is hidden.</p>}
+            {c.points.length <= 30 && c.points.map(([t, tau], i) => (
               <div className="row" key={i}>
                 <Num label="t" unit="s" value={t} onChange={(v) => setPoints(c.points.map((q, k) => (k === i ? [v, q[1]] : q)))} />
                 <Num label="τ" value={tau} onChange={(v) => setPoints(c.points.map((q, k) => (k === i ? [q[0], v] : q)))} />
@@ -134,6 +140,22 @@ export function Sidebar({ params: p, defaults, preset, onChange, onPreset }: Pro
             <Num label="Inertia" unit="kg·m²" value={turbine.inertia} onChange={(inertia) => set({ turbine: { ...turbine, inertia } })} />
             <Num label="Rated speed" unit="rpm" value={turbine.rated_rpm} onChange={(rated_rpm) => set({ turbine: { ...turbine, rated_rpm } })} />
             <Num label="Load rejection at" unit="s" value={turbine.load_rejection_time} onChange={(load_rejection_time) => set({ turbine: { ...turbine, load_rejection_time } })} />
+            {(() => {
+              const size = sizePelton(p);
+              return (
+                <>
+                  <p className="muted">
+                    Pelton: pitch diameter {(2 * size.radius).toFixed(2)} m, jet {(size.jetDiameter * 1000).toFixed(0)} mm, {size.buckets} buckets
+                  </p>
+                  {size.oversizedJet && (
+                    <>
+                      <p className="warn-text">One jet is too thick for this wheel at this speed.</p>
+                      <button onClick={() => set({ turbine: { ...turbine, rated_rpm: size.singleJetRpm } })}>Resize for one jet ({size.singleJetRpm} rpm)</button>
+                    </>
+                  )}
+                </>
+              );
+            })()}
           </>
         )}
       </Group>
