@@ -1,0 +1,69 @@
+import { useEffect, useRef, useState } from 'react';
+import { valveOpening } from '../sim/math';
+import { onTick, playback } from '../sim/playback';
+import type { WasmParams } from '../types';
+import { Num } from './fields';
+
+export interface ManualProps {
+  params: WasmParams;
+  locked: boolean; // true once damage has happened
+  stroke: number;
+  duration: number;
+  onTarget: (opening: number) => void;
+  onStroke: (s: number) => void;
+  onDuration: (s: number) => void;
+  onReject: () => void;
+  onRestart: () => void;
+}
+
+export function ManualValve(p: ManualProps) {
+  const points = p.params.closure.type === 'Table' ? p.params.closure.points : [];
+  const commanded = points.length ? Math.round((1 - points[points.length - 1][1]) * 100) : 0;
+  const [value, setValue] = useState(commanded);
+  const readout = useRef<HTMLParagraphElement>(null);
+  const rejected = p.params.turbine !== null && p.params.turbine.load_rejection_time < p.params.t_end;
+
+  useEffect(() => setValue(commanded), [commanded]);
+  useEffect(
+    () =>
+      onTick(() => {
+        if (!readout.current) return;
+        const closed = (1 - valveOpening(p.params.closure, playback.time)) * 100;
+        const ended = playback.time >= p.params.t_end - 0.05;
+        readout.current.textContent = ended ? 'Session ended. Restart to continue.' : `Needle now ${closed.toFixed(1)} % closed`;
+      }),
+    [p.params],
+  );
+
+  return (
+    <div className="manual">
+      <label>
+        Valve closure: <strong>{value} %</strong>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={1}
+          value={value}
+          disabled={p.locked}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            setValue(v);
+            p.onTarget(1 - v / 100);
+          }}
+        />
+        <span className="ends"><span>0 % open</span><span>100 % closed</span></span>
+      </label>
+      <p ref={readout} className="muted" />
+      <Num label="Full stroke time" unit="s" value={p.stroke} onChange={(s) => p.onStroke(Math.max(s, 0))} title="Time for the needle to travel 0 to 100 %. Small values give strong water hammer." />
+      <Num label="Session length" unit="s" value={p.duration} onChange={(s) => p.onDuration(Math.min(600, Math.max(10, s)))} title="Changing this restarts the session" />
+      <div className="row two">
+        <button onClick={p.onRestart}>Restart session</button>
+        <button disabled={!p.params.turbine || rejected || p.locked} onClick={p.onReject}>
+          {rejected ? 'Load rejected' : 'Reject generator load'}
+        </button>
+      </div>
+      <p className="muted">Runs at 1×. Chart traces right of the playhead are the forecast if you leave the valve where it is.</p>
+    </div>
+  );
+}
