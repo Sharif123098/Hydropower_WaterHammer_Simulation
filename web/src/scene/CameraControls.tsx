@@ -9,9 +9,8 @@ export type Vec = [number, number, number];
 /** Moves currently held by a key or an on-screen button. */
 export const held = new Set<Move>();
 
-/** Camera speed. Raise these numbers for faster movement. */
-const PAN = 2.5; // view distances per second
-const MIN_PAN = 15; // m/s, so close-up movement stays quick
+/** Camera movement speeds. Keyboard and CameraPad panning use constant world speed. */
+const PAN_SPEED = 80; // world units per second, independent of zoom level
 const ZOOM = 3.5;
 const TURN = 2.8; // rad/s
 const BOOST = 3; // while Shift is held
@@ -78,7 +77,7 @@ export function CameraRig({ shot, version, floor }: Props) {
       if (held.has('right')) pan.add(right);
       if (held.has('up')) pan.add(top);
       if (held.has('down')) pan.addScaledVector(top, -1);
-      pan.multiplyScalar(Math.max(offset.length() * PAN, MIN_PAN) * dt);
+      if (pan.lengthSq() > 0) pan.normalize().multiplyScalar(PAN_SPEED * dt);
       if (held.has('in')) offset.multiplyScalar(Math.exp(-ZOOM * dt));
       if (held.has('out')) offset.multiplyScalar(Math.exp(ZOOM * dt));
       const turn = (held.has('turnRight') ? 1 : 0) - (held.has('turnLeft') ? 1 : 0);
