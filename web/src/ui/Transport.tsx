@@ -39,7 +39,8 @@ export function Transport({ result, data, onResetAll, onRewind }: Props) {
         if (slider.current) slider.current.value = String(playback.duration ? playback.time / playback.duration : 0);
         if (clock.current) {
           const tau = result ? valveOpening(result.params.closure, playback.time) : 1;
-          clock.current.textContent = `${playback.time.toFixed(3)} / ${playback.duration.toFixed(3)} s · τ = ${tau.toFixed(2)}`;
+          const total = playback.endless && !playback.loop ? '∞' : `${playback.duration.toFixed(3)} s`;
+          clock.current.textContent = `${playback.time.toFixed(3)} s / ${total} · τ = ${tau.toFixed(2)}`;
         }
       }),
     [result, data],
@@ -49,7 +50,7 @@ export function Transport({ result, data, onResetAll, onRewind }: Props) {
     <div className="transport">
       <button onClick={togglePlay} title="Play / pause">{playing ? <Pause size={16} /> : <Play size={16} />}</button>
       <button onClick={onRewind} title="Reset to start"><RotateCcw size={16} /></button>
-      <button className={loop ? 'on' : ''} title="Loop" onClick={() => { playback.loop = !loop; setLoop(!loop); }}>
+      <button className={loop ? 'on' : ''} title="Loop the computed run instead of running on" onClick={() => { playback.loop = !loop; setLoop(!loop); }}>
         <Repeat size={16} />
       </button>
       <select value={speed} onChange={(e) => { playback.speed = Number(e.target.value); setSpeed(playback.speed); }}>

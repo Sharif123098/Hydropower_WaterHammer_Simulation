@@ -4,7 +4,8 @@ export const playback = {
   duration: 0,
   playing: false,
   speed: 0.25,
-  loop: true,
+  loop: false,
+  endless: false, // more time can be computed, so the clock waits at the end instead of stopping
   started: false, // true once the user has played or scrubbed; nothing is damaged before that
 };
 
@@ -32,7 +33,7 @@ export function setDuration(d: number) {
 }
 
 export function togglePlay() {
-  if (!playback.playing && playback.time >= playback.duration) playback.time = 0;
+  if (!playback.playing && !playback.endless && playback.time >= playback.duration) playback.time = 0;
   playback.playing = !playback.playing;
   if (playback.playing) playback.started = true;
 }
@@ -51,7 +52,7 @@ export function startClock(): () => void {
         if (playback.loop) t %= playback.duration;
         else {
           t = playback.duration;
-          playback.playing = false;
+          if (!playback.endless) playback.playing = false;
         }
       }
       playback.time = t;

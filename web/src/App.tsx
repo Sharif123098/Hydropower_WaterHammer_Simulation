@@ -5,6 +5,7 @@ import { DEFAULT_STRENGTH, FailureEvent, Strength, assess, describe } from './si
 import { G } from './sim/math';
 import { runnerHistory } from './sim/pelton';
 import { moveValve, rejectLoad, scheduleSession, startManual } from './sim/manual';
+import { longer, longestRun, nearEnd } from './sim/endless';
 import { onTick, playback, seek, setDuration, startClock } from './sim/playback';
 import { PRESETS } from './sim/presets';
 import { useSimulation } from './sim/useSimulation';
@@ -23,7 +24,7 @@ export default function App() {
     <Simulator
       key={session}
       onResetAll={() => {
-        Object.assign(playback, { time: 0, duration: 0, playing: false, speed: 0.25, loop: true, started: false });
+        Object.assign(playback, { time: 0, duration: 0, playing: false, speed: 0.25, loop: false, endless: false, started: false });
         setSession((n) => n + 1);
       }}
     />
@@ -51,6 +52,8 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
   const [yielding, setYielding] = useState(false);
   // Set only by an explicit "Run" button; every other change waits for Play.
   const autoplay = useRef<WasmParams | null>(null);
+  // Parameter sets that only lengthen a run, mapped to the length the user had asked for.
+  const extended = useRef(new WeakMap<WasmParams, number>());
   const live = manual !== null && result !== null && sessions.current.get(result.params) === manual.session;
 
   const runner = useMemo(() => (result ? runnerHistory(result) : null), [result]);
@@ -71,7 +74,7 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
 
   useEffect(() => {
     if (!params || manual) return;
-    const timer = setTimeout(() => run(params), 300);
+    const timer = setTimeout(() => run(params), extended.current.has(params) ? 0 : 300);
     return () => clearTimeout(timer);
   }, [params, manual, run]);
 
@@ -98,8 +101,9 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
     if (!result) return;
     const end = stopAt ?? result.summary.t_end_actual;
     const session = sessions.current.get(result.params) ?? 0;
-    if (session && session === shownSession.current) {
-      playback.duration = end; // same manual session: keep the clock running
+    playback.endless = stopAt === null && end < longestRun(result) - 1;
+    if (extended.current.has(result.params) || (session && session === shownSession.current)) {
+      playback.duration = end; // a longer run or the same manual session: keep the clock running
       playback.time = Math.min(playback.time, end);
     } else {
       setDuration(end);
@@ -111,8 +115,23 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
       playback.playing = playback.duration > 0;
       playback.started = true;
     }
-    playback.loop = !session && stopAt === null;
+    if (session || stopAt !== null) playback.loop = false;
   }, [result, stopAt]);
+
+  // Run for as long as playback does: compute further ahead before the clock gets to the end.
+  useEffect(() => {
+    if (!params || !result || result.params !== params || running) return;
+    let asked = false;
+    return onTick(() => {
+      if (asked || !playback.endless || !nearEnd()) return;
+      asked = true;
+      const next = longer(result);
+      extended.current.set(next, extended.current.get(params) ?? params.t_end);
+      const session = sessions.current.get(params);
+      if (session) sessions.current.set(next, session);
+      setParams(next);
+    });
+  }, [params, result, running]);
 
   if (!params || !defaults) return <div className="loading">{error ?? 'Loading WebAssembly solver…'}</div>;
 
@@ -162,6 +181,9 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
   };
   const edit = (p: WasmParams) => {
     setPreset('');
+    // A changed input starts again from the user's own run length, not the extended one.
+    const asked = extended.current.get(params);
+    if (asked !== undefined && p.t_end === params.t_end) p = { ...p, t_end: asked };
     if (!manual) setParams(p);
     else if (p.closure !== params.closure) setParams(leave(p));
     else {

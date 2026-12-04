@@ -36,7 +36,7 @@ export function ManualValve(p: ManualProps) {
         const closed = (1 - valveOpening(p.params.closure, playback.time)) * 100;
         // While the data drives the valve, the slider follows it.
         if (p.following) setValue(Math.round(closed));
-        const ended = playback.time >= p.params.t_end - 0.05;
+        const ended = !playback.endless && playback.time >= p.params.t_end - 0.05;
         readout.current.textContent = ended ? 'Session ended. Restart to continue.' : `Needle now ${closed.toFixed(1)} % closed`;
       }),
     [p.params, p.following],
@@ -71,7 +71,7 @@ export function ManualValve(p: ManualProps) {
         </>
       )}
       <Num label="Full stroke time" unit="s" value={p.stroke} onChange={(s) => p.onStroke(Math.max(s, 0))} title="Time for the needle to travel 0 to 100 %. Small values give strong water hammer." />
-      <Num commit label="Session length" unit="s" value={p.duration} onChange={(s) => p.onDuration(Math.min(600, Math.max(10, s)))} title="Changing this restarts the session" />
+      <Num commit label="First computed length" unit="s" value={p.duration} onChange={(s) => p.onDuration(Math.min(600, Math.max(10, s)))} title="Changing this restarts the session" />
       <div className="row two">
         <button onClick={p.onRestart}>Restart session</button>
         <button disabled={!p.params.turbine || rejected || p.locked} onClick={p.onReject}>
