@@ -4,7 +4,7 @@ import { PenstockScene } from './scene/PenstockScene';
 import { DEFAULT_STRENGTH, Strength, assess, describe } from './sim/failure';
 import { G } from './sim/math';
 import { runnerHistory } from './sim/pelton';
-import { moveValve, rejectLoad, startManual } from './sim/manual';
+import { moveValve, rejectLoad, scheduleSession, startManual } from './sim/manual';
 import { onTick, playback, seek, setDuration, startClock } from './sim/playback';
 import { PRESETS } from './sim/presets';
 import { useSimulation } from './sim/useSimulation';
@@ -35,10 +35,11 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
   const [params, setParams] = useState<WasmParams | null>(null);
   const [preset, setPreset] = useState('c');
   const [strength, setStrength] = useState<Strength>(DEFAULT_STRENGTH);
-  const [data, setData] = useState<{ imported: Imported; closure: WasmParams['closure'] } | null>(null);
+  // Data belongs either to one gate-schedule closure, or to a manual session (which outlives slider moves).
+  const [data, setData] = useState<{ imported: Imported; closure?: WasmParams['closure']; session?: number } | null>(null);
 
   // Manual valve: `before` keeps the settings to restore on leaving; each session has its own id.
-  const [manual, setManual] = useState<{ before: WasmParams; session: number } | null>(null);
+  const [manual, setManual] = useState<{ before: WasmParams; session: number; schedule: WasmParams | null; start: WasmParams['closure'] } | null>(null);
   const [stroke, setStroke] = useState(3);
   const [length, setLength] = useState(120);
   const sessions = useRef(new WeakMap<WasmParams, number>());
@@ -52,7 +53,11 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
   const assessment = useMemo(() => (result ? assess(result, strength, runner) : null), [result, strength, runner]);
   const event = assessment?.event ?? null;
   const stopAt = event ? event.time : null;
-  const imported = data && result && result.params.closure === data.closure ? data.imported : null;
+
+  const imported =
+    data && result && (data.session ? sessions.current.get(result.params) === data.session : result.params.closure === data.closure)
+      ? data.imported
+      : null;
 
   useEffect(startClock, []);
 
@@ -101,12 +106,24 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
   const visible = manual && !reached ? null : event;
 
   const tag = (p: WasmParams, session: number) => { sessions.current.set(p, session); return p; };
-  const restart = (base: WasmParams, before: WasmParams, seconds = length) => {
+  /** Rewind at once; the new result starts playing when it arrives. */
+  const rewind = () => {
+    playback.time = 0;
+    playback.playing = false;
+    setReached(false);
+  };
+  /** Start a manual session. With a schedule, imported data drives the valve until the slider is touched. */
+  const restart = (base: WasmParams, before: WasmParams, schedule: WasmParams | null, imported: Imported | null, seconds = length) => {
     const session = ++nextSession.current;
-    setManual({ before, session });
+    const next = schedule ? scheduleSession(schedule, seconds) : startManual(base, seconds);
+    rewind();
+    setManual({ before, session, schedule, start: next.closure });
+    setData(imported ? { imported, session } : null);
     setPreset('');
-    setData(null);
-    setParams(tag(startManual(base, seconds), session));
+    setParams(tag(next, session));
+  };
+  const again = (seconds = length) => {
+    if (manual) restart(params, manual.before, manual.schedule, data?.imported ?? null, seconds);
   };
   const steer = (change: (p: WasmParams, now: number) => WasmParams) => {
     if (!manual) return;
@@ -119,6 +136,7 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
     if (!manual) return p;
     const b = manual.before;
     setManual(null);
+    setData(null);
     return {
       ...p,
       t_end: b.t_end,
@@ -130,7 +148,14 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
     setPreset('');
     if (!manual) setParams(p);
     else if (p.closure !== params.closure) setParams(leave(p));
-    else restart(p, manual.before); // any other input change starts the manual session again
+    else {
+      // Any other input change starts the session again, keeping the imported schedule if there is one.
+      const old = manual.schedule;
+      const schedule = old
+        ? { ...p, closure: old.closure, t_end: old.t_end, turbine: p.turbine && { ...p.turbine, load_rejection_time: old.turbine?.load_rejection_time ?? 1e9 } }
+        : null;
+      restart(p, manual.before, schedule, data?.imported ?? null);
+    }
   };
 
   return (
@@ -140,7 +165,7 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
         defaults={defaults}
         preset={preset}
         onChange={edit}
-        onManual={() => { if (!manual) restart(params, params); }}
+        onManual={() => { if (!manual) restart(params, params, imported ? params : null, imported); }}
         manual={manual && (
           <ManualValve
             params={params}
@@ -149,14 +174,19 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
             duration={length}
             onTarget={(opening) => steer((p, now) => moveValve(p, now, opening, stroke))}
             onStroke={setStroke}
-            onDuration={(s) => { setLength(s); restart(params, manual.before, s); }}
+            onDuration={(s) => { setLength(s); again(s); }}
             onReject={() => steer(rejectLoad)}
-            onRestart={() => restart(params, manual.before)}
+            onRestart={() => again()}
+            following={manual.schedule !== null && params.closure === manual.start}
+            hasData={manual.schedule !== null}
+            onClearData={() => restart(params, manual.before, null, null)}
           />
         )}
         onPreset={(id) => {
+          rewind();
           setPreset(id);
           setManual(null);
+          setData(null);
           const found = PRESETS.find((p) => p.id === id);
           setParams(found ? found.build(defaults) : { ...defaults });
         }}
@@ -164,7 +194,17 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
         <DataPanel
           params={params}
           strength={strength}
-          onApply={(next, imported) => { setManual(null); playback.speed = 1; setData({ imported, closure: next.closure }); setPreset(''); setParams(next); }}
+          onApply={(next, imported) => {
+            if (manual) {
+              restart(next, manual.before, next, imported);
+              return;
+            }
+            rewind();
+            playback.speed = 1;
+            setData({ imported, closure: next.closure });
+            setPreset('');
+            setParams(next);
+          }}
         />
         <StrengthPanel
           strength={strength}
@@ -179,7 +219,7 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
           {visible && result && (
             <div className="banner error fail">
               {describe(visible, result.params.length)}. Playback stops here; the aftermath is illustrative.
-              <button onClick={() => { if (manual) restart(params, manual.before); else { seek(0); playback.playing = true; } }}>{manual ? 'Repair and restart' : 'Repair and replay'}</button>
+              <button onClick={() => { if (manual) again(); else { seek(0); playback.playing = true; } }}>{manual ? 'Repair and restart' : 'Repair and replay'}</button>
               <button onClick={onResetAll}>Reset everything</button>
             </div>
           )}
@@ -187,7 +227,12 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
           {runner && <div className="runner">Pelton runner: peak speed {(runner.maxRatio * 100).toFixed(0)} % of rated · initial water power {(runner.power[0] / 1e6).toFixed(2)} MW</div>}
         </div>
         <PenstockScene params={params} result={result} runner={runner} event={visible} />
-        <Transport result={result} data={imported} onResetAll={onResetAll} />
+        <Transport
+          result={result}
+          data={imported}
+          onResetAll={onResetAll}
+          onRewind={() => { if (manual) again(); else { rewind(); } }}
+        />
         {result && assessment ? (
           <Charts result={result} runner={runner} imported={imported} burstHead={assessment.burstPressure / (result.params.rho * G)} />
         ) : (

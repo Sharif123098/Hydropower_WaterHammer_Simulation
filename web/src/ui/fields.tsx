@@ -8,12 +8,13 @@ interface NumProps {
   scale?: number; // displayed = value / scale
   disabled?: boolean;
   title?: string;
+  commit?: boolean; // apply only on Enter or when leaving the box
 }
 
 const show = (v: number) => String(Number(v.toPrecision(10)));
 
 /** Number input that only commits complete, finite numbers. */
-export function Num({ label, value, onChange, unit, scale = 1, disabled, title }: NumProps) {
+export function Num({ label, value, onChange, unit, scale = 1, disabled, title, commit }: NumProps) {
   const [text, setText] = useState(show(value / scale));
   const [editing, setEditing] = useState(false);
   useEffect(() => {
@@ -31,11 +32,18 @@ export function Num({ label, value, onChange, unit, scale = 1, disabled, title }
         value={text}
         disabled={disabled}
         onFocus={() => setEditing(true)}
-        onBlur={() => setEditing(false)}
+        onBlur={() => {
+          setEditing(false);
+          const v = Number(text);
+          if (commit && text.trim() !== '' && Number.isFinite(v) && v > 0) {
+            if (v * scale !== value) onChange(v * scale);
+          } else if (commit) setText(show(value / scale));
+        }}
+        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
         onChange={(e) => {
           setText(e.target.value);
           const v = Number(e.target.value);
-          if (e.target.value.trim() !== '' && Number.isFinite(v)) onChange(v * scale);
+          if (!commit && e.target.value.trim() !== '' && Number.isFinite(v)) onChange(v * scale);
         }}
       />
     </label>

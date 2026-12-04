@@ -2,7 +2,8 @@ import { PRESETS } from '../sim/presets';
 import { waveSpeed } from '../sim/math';
 import { sizePelton } from '../sim/pelton';
 import type { WasmCavity, WasmClosure, WasmParams, WasmUnsteady } from '../types';
-import { ReactNode } from 'react';
+import { ReactNode, useState } from 'react';
+import { scaleWithDiameter } from '../sim/scale';
 import { Check, Group, Num, Select } from './fields';
 
 interface Props {
@@ -25,6 +26,7 @@ function newClosure(type: WasmClosure['type'], p: WasmParams): WasmClosure {
 }
 
 export function Sidebar({ params: p, defaults, preset, onChange, onPreset, children, manual, onManual }: Props) {
+  const [follow, setFollow] = useState(true);
   const set = (patch: Partial<WasmParams>) => onChange({ ...p, ...patch });
   /** Geometry edits switch the thick-wall formulas on automatically when D/e drops below 25. */
   const geometry = (patch: Partial<WasmParams>) => {
@@ -66,7 +68,12 @@ export function Sidebar({ params: p, defaults, preset, onChange, onPreset, child
 
       <Group title="Geometry & pipe" open>
         <Num label="Length" unit="m" value={p.length} onChange={(length) => set({ length })} />
-        <Num label="Diameter" unit="m" value={p.diameter} onChange={(diameter) => geometry({ diameter })} />
+        <Num label="Diameter" unit="m" commit title="Press Enter to apply" value={p.diameter} onChange={(diameter) => geometry(follow ? scaleWithDiameter(p, diameter) : { diameter })} />
+        <Check label="Flow and turbine grow with diameter" checked={follow} onChange={setFollow} />
+        <p className="muted">
+          Pipe velocity {(p.q0 / ((Math.PI * p.diameter ** 2) / 4)).toFixed(2)} m/s · jet {(sizePelton(p).jetDiameter * 1000).toFixed(0)} mm
+          {follow ? '' : ' (jet depends on flow and head only)'}
+        </p>
         <Num label="Wall" unit="mm" scale={0.001} value={p.wall} onChange={(wall) => geometry({ wall })} />
         <p className={ratio < 25 ? 'warn-text' : 'muted'}>
           D/e = {ratio.toFixed(1)} {ratio < 25 ? '(thick-wall formulas required)' : ''}

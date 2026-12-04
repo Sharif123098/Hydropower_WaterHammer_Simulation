@@ -327,7 +327,7 @@ textarea {
 
 .charts {
   display: grid;
-  grid-template-rows: 1fr 1fr;
+  grid-template-rows: auto 1fr 1fr;
   height: 480px;
   min-height: 0;
   padding: 6px 8px;
