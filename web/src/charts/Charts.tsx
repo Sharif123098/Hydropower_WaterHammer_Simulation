@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { RunnerHistory } from '../sim/pelton';
 import { sampleSeries } from '../sim/math';
 import type { SimResult } from '../types';
@@ -17,6 +17,7 @@ interface Props {
 }
 
 export function Charts({ result, runner, imported, burstHead }: Props) {
+  const [full, setFull] = useState(false);
   const head = useMemo<Series[]>(() => [{ label: 'H valve', color: '#38d6e8', y: result.h_valve }], [result]);
   const refs = useMemo<RefLine[]>(() => {
     const { params, summary, h_vapour } = result;
@@ -46,8 +47,11 @@ export function Charts({ result, runner, imported, burstHead }: Props) {
 
   return (
     <div className="charts">
-      <TimeChart title="Valve head" unit="m" time={result.time} series={head} refs={refs} />
-      <TimeChart title="Discharge" unit="m³/s" time={result.time} series={flow} />
+      <label className="check">
+        <input type="checkbox" checked={full} onChange={(e) => setFull(e.target.checked)} /> Show whole result at once
+      </label>
+      <TimeChart full={full} title="Valve head" unit="m" time={result.time} series={head} refs={refs} />
+      <TimeChart full={full} title="Discharge" unit="m³/s" time={result.time} series={flow} />
     </div>
   );
 }

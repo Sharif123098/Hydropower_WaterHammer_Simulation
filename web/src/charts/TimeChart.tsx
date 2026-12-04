@@ -21,6 +21,7 @@ interface Props {
   time: Float64Array;
   series: Series[];
   refs?: RefLine[];
+  full: boolean; // false = traces are drawn only up to the playhead
 }
 
 const NO_REFS: RefLine[] = [];
@@ -50,7 +51,7 @@ function extent(y: Float64Array): number[] {
 
 const fmt = (v: number) => (v !== 0 && Math.abs(v) < 0.01 ? v.toExponential(1) : String(Number(v.toPrecision(4))));
 
-export function TimeChart({ title, unit, time, series, refs = NO_REFS }: Props) {
+export function TimeChart({ title, unit, time, series, refs = NO_REFS, full }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
 
@@ -59,6 +60,7 @@ export function TimeChart({ title, unit, time, series, refs = NO_REFS }: Props) 
     const cv = canvas.current!;
     const ctx = cv.getContext('2d')!;
     const base = document.createElement('canvas');
+    const trace = document.createElement('canvas');
     let w = 0;
     let h = 0;
     let dpr = 1;
@@ -124,15 +126,19 @@ export function TimeChart({ title, unit, time, series, refs = NO_REFS }: Props) 
       g.setLineDash([]);
 
       const columns = Math.max(1, Math.floor(pw * dpr));
+      trace.width = base.width;
+      trace.height = base.height;
+      const tg = trace.getContext('2d')!;
+      tg.setTransform(dpr, 0, 0, dpr, 0, 0);
       for (const s of series) {
         const axis = s.axis === 'right' ? right : left;
-        g.strokeStyle = s.color;
-        g.lineWidth = 1.3;
-        g.beginPath();
+        tg.strokeStyle = s.color;
+        tg.lineWidth = 1.3;
+        tg.beginPath();
         if (time.length <= columns) {
           for (let k = 0; k < time.length; k++) {
-            if (k === 0) g.moveTo(px(time[k]), py(s.y[k], axis));
-            else g.lineTo(px(time[k]), py(s.y[k], axis));
+            if (k === 0) tg.moveTo(px(time[k]), py(s.y[k], axis));
+            else tg.lineTo(px(time[k]), py(s.y[k], axis));
           }
         } else {
           const { min, max } = minMaxColumns(time, s.y, tEnd, columns);
@@ -144,14 +150,14 @@ export function TimeChart({ title, unit, time, series, refs = NO_REFS }: Props) 
             const top = py(max[c], axis);
             const bottom = py(min[c], axis);
             const [first, second] = Math.abs(prev - top) < Math.abs(prev - bottom) ? [top, bottom] : [bottom, top];
-            if (started) g.lineTo(x, first);
-            else g.moveTo(x, first);
-            g.lineTo(x, second);
+            if (started) tg.lineTo(x, first);
+            else tg.moveTo(x, first);
+            tg.lineTo(x, second);
             prev = second;
             started = true;
           }
         }
-        g.stroke();
+        tg.stroke();
       }
       drawn = NaN;
     };
@@ -162,6 +168,9 @@ export function TimeChart({ title, unit, time, series, refs = NO_REFS }: Props) 
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, cv.width, cv.height);
       ctx.drawImage(base, 0, 0);
+      const shown = full ? 1 : Math.min(playback.time, tEnd) / tEnd;
+      const clip = Math.round((PAD.l + shown * (w - PAD.l - PAD.r)) * dpr);
+      if (playback.time > 0 || full) ctx.drawImage(trace, 0, 0, clip, trace.height, 0, 0, clip, trace.height);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const x = PAD.l + (Math.min(playback.time, tEnd) / tEnd) * (w - PAD.l - PAD.r);
       ctx.fillStyle = '#ffffff';
@@ -192,7 +201,7 @@ export function TimeChart({ title, unit, time, series, refs = NO_REFS }: Props) 
       cv.removeEventListener('pointerdown', down);
       cv.removeEventListener('pointermove', move);
     };
-  }, [time, series, refs]);
+  }, [time, series, refs, full]);
 
   return (
     <div className="chart">
