@@ -19,6 +19,18 @@ export function startManual(p: WasmParams, duration: number): WasmParams {
   };
 }
 
+/** Manual session that starts from an imported gate schedule; the slider can take over at any moment. */
+export function scheduleSession(p: WasmParams, seconds: number): WasmParams {
+  if (p.closure.type !== 'Table') return startManual(p, seconds);
+  const points = p.closure.points.filter(([t]) => t < p.t_end);
+  const last = p.closure.points[p.closure.points.length - 1];
+  // Hold the final opening to the end of the session so there is time left to steer.
+  const end = Math.max(p.t_end, last[0] + 1, seconds);
+  if (last[0] >= p.t_end) points.push(last);
+  points.push([end, last[1]]);
+  return { ...p, closure: { type: 'Table', points }, t_end: end, max_frames: 2000 };
+}
+
 /** Drive the needle from where it is now towards a new opening at a limited actuator speed. */
 export function moveValve(p: WasmParams, now: number, target: number, fullStroke: number): WasmParams {
   if (p.closure.type !== 'Table') return p;
