@@ -11,9 +11,10 @@ interface Props {
   result: SimResult | null;
   data: Imported | null;
   onResetAll: () => void;
+  onRewind: () => void;
 }
 
-export function Transport({ result, data, onResetAll }: Props) {
+export function Transport({ result, data, onResetAll, onRewind }: Props) {
   const row = useRef<HTMLDivElement>(null);
   const slider = useRef<HTMLInputElement>(null);
   const clock = useRef<HTMLSpanElement>(null);
@@ -47,7 +48,7 @@ export function Transport({ result, data, onResetAll }: Props) {
   return (
     <div className="transport">
       <button onClick={togglePlay} title="Play / pause">{playing ? <Pause size={16} /> : <Play size={16} />}</button>
-      <button onClick={() => seek(0)} title="Reset"><RotateCcw size={16} /></button>
+      <button onClick={onRewind} title="Reset to start"><RotateCcw size={16} /></button>
       <button className={loop ? 'on' : ''} title="Loop" onClick={() => { playback.loop = !loop; setLoop(!loop); }}>
         <Repeat size={16} />
       </button>

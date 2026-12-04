@@ -14,6 +14,9 @@ export interface ManualProps {
   onDuration: (s: number) => void;
   onReject: () => void;
   onRestart: () => void;
+  following: boolean; // imported data is still driving the valve
+  hasData: boolean;
+  onClearData: () => void;
 }
 
 export function ManualValve(p: ManualProps) {
@@ -23,16 +26,20 @@ export function ManualValve(p: ManualProps) {
   const readout = useRef<HTMLParagraphElement>(null);
   const rejected = p.params.turbine !== null && p.params.turbine.load_rejection_time < p.params.t_end;
 
-  useEffect(() => setValue(commanded), [commanded]);
+  useEffect(() => {
+    if (!p.following) setValue(commanded);
+  }, [commanded, p.following, p.params]);
   useEffect(
     () =>
       onTick(() => {
         if (!readout.current) return;
         const closed = (1 - valveOpening(p.params.closure, playback.time)) * 100;
+        // While the data drives the valve, the slider follows it.
+        if (p.following) setValue(Math.round(closed));
         const ended = playback.time >= p.params.t_end - 0.05;
         readout.current.textContent = ended ? 'Session ended. Restart to continue.' : `Needle now ${closed.toFixed(1)} % closed`;
       }),
-    [p.params],
+    [p.params, p.following],
   );
 
   return (
@@ -55,6 +62,14 @@ export function ManualValve(p: ManualProps) {
         <span className="ends"><span>0 % open</span><span>100 % closed</span></span>
       </label>
       <p ref={readout} className="muted" />
+      {p.hasData && (
+        <>
+          <p className="warn-text">
+            {p.following ? 'Imported data is driving the valve. Move the slider to take over.' : 'You have taken over. Restart session to replay the data.'}
+          </p>
+          <button onClick={p.onClearData}>Remove data</button>
+        </>
+      )}
       <Num label="Full stroke time" unit="s" value={p.stroke} onChange={(s) => p.onStroke(Math.max(s, 0))} title="Time for the needle to travel 0 to 100 %. Small values give strong water hammer." />
       <Num label="Session length" unit="s" value={p.duration} onChange={(s) => p.onDuration(Math.min(600, Math.max(10, s)))} title="Changing this restarts the session" />
       <div className="row two">
