@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Charts, Imported } from './charts/Charts';
 import { PenstockScene } from './scene/PenstockScene';
-import { DEFAULT_STRENGTH, Strength, assess, describe } from './sim/failure';
+import { DEFAULT_STRENGTH, FailureEvent, Strength, assess, describe } from './sim/failure';
 import { G } from './sim/math';
 import { runnerHistory } from './sim/pelton';
 import { moveValve, rejectLoad, scheduleSession, startManual } from './sim/manual';
@@ -23,7 +23,7 @@ export default function App() {
     <Simulator
       key={session}
       onResetAll={() => {
-        Object.assign(playback, { time: 0, duration: 0, playing: false, speed: 0.25, loop: true });
+        Object.assign(playback, { time: 0, duration: 0, playing: false, speed: 0.25, loop: true, started: false });
         setSession((n) => n + 1);
       }}
     />
@@ -46,7 +46,11 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
   const shownSession = useRef(0);
   const nextSession = useRef(0);
   const requested = useRef<WasmParams | null>(null);
-  const [reached, setReached] = useState(false);
+  // What playback has actually got to. Predictions are never shown as damage before that.
+  const [reached, setReached] = useState<FailureEvent | null>(null);
+  const [yielding, setYielding] = useState(false);
+  // Set only by an explicit "Run" button; every other change waits for Play.
+  const autoplay = useRef<WasmParams | null>(null);
   const live = manual !== null && result !== null && sessions.current.get(result.params) === manual.session;
 
   const runner = useMemo(() => (result ? runnerHistory(result) : null), [result]);
@@ -79,10 +83,15 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
   }, [params, manual, running, run]);
 
   useEffect(() => {
-    setReached(false);
-    if (stopAt === null) return;
-    return onTick(() => setReached(playback.time >= stopAt - 1e-3));
-  }, [result, stopAt]);
+    const yieldAt = assessment?.yieldTime ?? null;
+    const passed = (t: number) => playback.started && playback.time >= t - 1e-3;
+    setReached(null);
+    setYielding(false);
+    return onTick(() => {
+      setReached(event && passed(event.time) ? event : null);
+      setYielding(yieldAt !== null && passed(yieldAt));
+    });
+  }, [assessment, event]);
 
   // Playback stops at the first destructive event: nothing after it is physically simulated.
   useEffect(() => {
@@ -97,20 +106,27 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
       if (session) playback.speed = 1;
     }
     shownSession.current = session;
+    if (autoplay.current === result.params) {
+      autoplay.current = null;
+      playback.playing = playback.duration > 0;
+      playback.started = true;
+    }
     playback.loop = !session && stopAt === null;
   }, [result, stopAt]);
 
   if (!params || !defaults) return <div className="loading">{error ?? 'Loading WebAssembly solver…'}</div>;
 
-  // While steering by hand, damage that lies ahead of the clock has not happened and may still be avoided.
-  const visible = manual && !reached ? null : event;
+  // Damage exists only once playback has reached it.
+  const visible = reached !== null && reached === event ? event : null;
 
   const tag = (p: WasmParams, session: number) => { sessions.current.set(p, session); return p; };
   /** Rewind at once; the new result starts playing when it arrives. */
   const rewind = () => {
     playback.time = 0;
     playback.playing = false;
-    setReached(false);
+    playback.started = false;
+    setReached(null);
+    setYielding(false);
   };
   /** Start a manual session. With a schedule, imported data drives the valve until the slider is touched. */
   const restart = (base: WasmParams, before: WasmParams, schedule: WasmParams | null, imported: Imported | null, seconds = length) => {
@@ -121,6 +137,7 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
     setData(imported ? { imported, session } : null);
     setPreset('');
     setParams(tag(next, session));
+    return next;
   };
   const again = (seconds = length) => {
     if (manual) restart(params, manual.before, manual.schedule, data?.imported ?? null, seconds);
@@ -129,7 +146,6 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
     if (!manual) return;
     // Until the first result of a session arrives, its clock is still at zero.
     const now = live ? playback.time : 0;
-    if (live) playback.playing = true;
     setParams((p) => (p ? tag(change(p, now), manual.session) : p));
   };
   const leave = (p: WasmParams): WasmParams => {
@@ -196,11 +212,12 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
           strength={strength}
           onApply={(next, imported) => {
             if (manual) {
-              restart(next, manual.before, next, imported);
+              autoplay.current = restart(next, manual.before, next, imported);
               return;
             }
             rewind();
             playback.speed = 1;
+            autoplay.current = next;
             setData({ imported, closure: next.closure });
             setPreset('');
             setParams(next);
@@ -209,7 +226,7 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
         <StrengthPanel
           strength={strength}
           assessment={assessment}
-          onStrength={setStrength}
+          onStrength={(s) => { rewind(); setStrength(s); }}
           onMaterial={(patch) => edit({ ...params, ...patch })}
         />
       </Sidebar>
@@ -223,7 +240,7 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
               <button onClick={onResetAll}>Reset everything</button>
             </div>
           )}
-          {!event && assessment?.yielded && <div className="banner warn fail">Pipe wall exceeds yield strength: permanent deformation expected.</div>}
+          {!visible && yielding && <div className="banner warn fail">Pipe wall exceeds yield strength: permanent deformation expected.</div>}
           {runner && <div className="runner">Pelton runner: peak speed {(runner.maxRatio * 100).toFixed(0)} % of rated · initial water power {(runner.power[0] / 1e6).toFixed(2)} MW</div>}
         </div>
         <PenstockScene params={params} result={result} runner={runner} event={visible} />

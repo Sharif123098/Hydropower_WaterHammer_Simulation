@@ -71,14 +71,14 @@ export function ManualValve(p: ManualProps) {
         </>
       )}
       <Num label="Full stroke time" unit="s" value={p.stroke} onChange={(s) => p.onStroke(Math.max(s, 0))} title="Time for the needle to travel 0 to 100 %. Small values give strong water hammer." />
-      <Num label="Session length" unit="s" value={p.duration} onChange={(s) => p.onDuration(Math.min(600, Math.max(10, s)))} title="Changing this restarts the session" />
+      <Num commit label="Session length" unit="s" value={p.duration} onChange={(s) => p.onDuration(Math.min(600, Math.max(10, s)))} title="Changing this restarts the session" />
       <div className="row two">
         <button onClick={p.onRestart}>Restart session</button>
         <button disabled={!p.params.turbine || rejected || p.locked} onClick={p.onReject}>
           {rejected ? 'Load rejected' : 'Reject generator load'}
         </button>
       </div>
-      <p className="muted">Runs at 1×. Chart traces right of the playhead are the forecast if you leave the valve where it is.</p>
+      <p className="muted">Press play to start; runs at 1×. Moving the slider while paused sets the command from the current time.</p>
     </div>
   );
 }

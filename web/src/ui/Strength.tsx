@@ -25,17 +25,18 @@ export function StrengthPanel({ strength: s, assessment: a, onStrength, onMateri
           {[...Object.keys(MATERIALS), 'Custom'].map((k) => <option key={k}>{k}</option>)}
         </select>
       </label>
-      <Num label="Yield strength" unit="MPa" scale={1e6} value={s.yield} onChange={(v) => onStrength({ ...s, yield: v, material: 'Custom' })} />
-      <Num label="Ultimate strength" unit="MPa" scale={1e6} value={s.ultimate} onChange={(v) => onStrength({ ...s, ultimate: v, material: 'Custom' })} />
-      <Num label="Nozzle rating" unit="MPa" scale={1e6} value={s.nozzleRating} onChange={(v) => onStrength({ ...s, nozzleRating: v })} />
-      <Num label="Overspeed limit" unit="N/N₀" value={s.overspeedLimit} onChange={(v) => onStrength({ ...s, overspeedLimit: v })} />
+      <Num commit label="Yield strength" unit="MPa" scale={1e6} value={s.yield} onChange={(v) => onStrength({ ...s, yield: v, material: 'Custom' })} />
+      <Num commit label="Ultimate strength" unit="MPa" scale={1e6} value={s.ultimate} onChange={(v) => onStrength({ ...s, ultimate: v, material: 'Custom' })} />
+      <Num commit label="Nozzle rating" unit="MPa" scale={1e6} value={s.nozzleRating} onChange={(v) => onStrength({ ...s, nozzleRating: v })} />
+      <Num commit label="Overspeed limit" unit="N/N₀" value={s.overspeedLimit} onChange={(v) => onStrength({ ...s, overspeedLimit: v })} />
       {a && (
         <p className={a.safety < 1 ? 'warn-text' : 'muted'}>
-          Peak hoop stress {(a.peakStress / 1e6).toFixed(1)} MPa · safety factor {a.safety.toFixed(2)}
+          Prediction for this run: peak hoop stress {(a.peakStress / 1e6).toFixed(1)} MPa · safety factor {a.safety.toFixed(2)}
           <br />
           Burst at {(a.burstPressure / 1e6).toFixed(2)} MPa · buckles at −{(a.collapsePressure / 1e6).toFixed(3)} MPa
         </p>
       )}
+      <p className="muted">Press Enter to apply a value. Damage appears only when playback reaches it.</p>
     </Group>
   );
 }

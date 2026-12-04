@@ -5,6 +5,7 @@ export const playback = {
   playing: false,
   speed: 0.25,
   loop: true,
+  started: false, // true once the user has played or scrubbed; nothing is damaged before that
 };
 
 type Listener = () => void;
@@ -20,17 +21,20 @@ export function onTick(fn: Listener): () => void {
 
 export function seek(t: number) {
   playback.time = Math.min(playback.duration, Math.max(0, t));
+  if (playback.time > 0) playback.started = true;
 }
 
 export function setDuration(d: number) {
   playback.duration = d;
   playback.time = 0;
-  playback.playing = d > 0;
+  playback.playing = false;
+  playback.started = false;
 }
 
 export function togglePlay() {
   if (!playback.playing && playback.time >= playback.duration) playback.time = 0;
   playback.playing = !playback.playing;
+  if (playback.playing) playback.started = true;
 }
 
 export function startClock(): () => void {
@@ -39,7 +43,9 @@ export function startClock(): () => void {
   const step = (now: number) => {
     const wall = Math.min(0.1, Math.max(0, (now - last) / 1000));
     last = now;
-    if (playback.playing && playback.duration > 0) {
+    if (playback.playing) playback.started = true;
+    if (playback.duration <= 0) playback.playing = false;
+    else if (playback.playing) {
       let t = playback.time + wall * playback.speed;
       if (t >= playback.duration) {
         if (playback.loop) t %= playback.duration;

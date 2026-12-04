@@ -43,6 +43,7 @@ export interface Assessment {
   peakStress: number;
   safety: number; // ultimate / peak stress
   yielded: boolean;
+  yieldTime: number | null; // first instant the wall exceeds yield
   burstPressure: number;
   collapsePressure: number;
 }
@@ -67,11 +68,18 @@ export function assess(r: SimResult, st: Strength, runner: RunnerHistory | null)
   const floor = p.p_vapour - p.p_atm;
 
   for (let f = 0; f < r.frame_times.length && !(found.has('burst') && found.has('collapse')); f++) {
+    // Fail at the most heavily loaded node of that instant (the downstream one on ties), not the first in the list.
+    let high = -Infinity;
+    let low = Infinity;
+    let iHigh = 0;
+    let iLow = 0;
     for (let i = 0; i < nodes; i++) {
       const pr = Math.max((r.h_frames[f * nodes + i] - r.z[i]) * gamma, floor);
-      if (!found.has('burst') && pr >= burstPressure) add('burst', r.frame_times[f], i / (nodes - 1), pr);
-      if (!found.has('collapse') && -pr >= collapsePressure) add('collapse', r.frame_times[f], i / (nodes - 1), pr);
+      if (pr >= high - 1) { high = Math.max(high, pr); iHigh = i; }
+      if (pr <= low + 1) { low = Math.min(low, pr); iLow = i; }
     }
+    if (!found.has('burst') && high >= burstPressure) add('burst', r.frame_times[f], iHigh / (nodes - 1), high);
+    if (!found.has('collapse') && -low >= collapsePressure) add('collapse', r.frame_times[f], iLow / (nodes - 1), low);
   }
   // The valve node is available at every time step, which catches spikes between 3D frames.
   const done = new Set<FailureKind>();
@@ -88,12 +96,23 @@ export function assess(r: SimResult, st: Strength, runner: RunnerHistory | null)
   let peak = 0;
   for (let i = 0; i < nodes; i++) peak = Math.max(peak, r.pressure_head_max[i] * gamma);
   const peakStress = peak * k;
+  const yieldPressure = st.yield / k;
+  let yieldTime: number | null = null;
+  for (let j = 0; j < r.time.length; j++) {
+    if ((r.h_valve[j] - r.z[nodes - 1]) * gamma >= yieldPressure) { yieldTime = r.time[j]; break; }
+  }
+  for (let f = 0; f < r.frame_times.length && (yieldTime === null || r.frame_times[f] < yieldTime); f++) {
+    for (let i = 0; i < nodes; i++) {
+      if ((r.h_frames[f * nodes + i] - r.z[i]) * gamma >= yieldPressure) { yieldTime = r.frame_times[f]; break; }
+    }
+  }
   events.sort((a, b) => a.time - b.time);
   return {
     event: events[0] ?? null,
     peakStress,
     safety: st.ultimate / Math.max(peakStress, 1),
     yielded: peakStress >= st.yield,
+    yieldTime,
     burstPressure,
     collapsePressure,
   };
