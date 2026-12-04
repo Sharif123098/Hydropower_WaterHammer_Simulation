@@ -246,9 +246,15 @@ function Simulator({ onResetAll }: { onResetAll: () => void }) {
           }}
         />
         <StrengthPanel
+          length={params.length}
           strength={strength}
           assessment={assessment}
-          onStrength={(s) => { rewind(); setStrength(s); }}
+          onStrength={(s) => {
+            // Renaming a material changes no limit, so only real changes rewind.
+            const numbers = (v: Strength) => JSON.stringify([v.yield, v.ultimate, v.nozzleRating, v.overspeedLimit, v.weak.on, v.weak.x, v.weak.yield, v.weak.ultimate]);
+            if (numbers(s) !== numbers(strength)) rewind();
+            setStrength(s);
+          }}
           onMaterial={(patch) => edit({ ...params, ...patch })}
         />
       </Sidebar>
