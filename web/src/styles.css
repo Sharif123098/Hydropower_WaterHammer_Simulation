@@ -459,3 +459,14 @@ textarea {
 .row.two {
   grid-template-columns: 1fr 1fr;
 }
+
+.chart-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.chart-tools button {
+  min-width: 30px;
+}
