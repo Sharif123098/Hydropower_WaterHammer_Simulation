@@ -1,0 +1,30 @@
+/* tslint:disable */
+/* eslint-disable */
+export const memory: WebAssembly.Memory;
+export const __wbg_wasmsimoutput_free: (a: number, b: number) => void;
+export const default_params_json: () => [number, number];
+export const run_simulation: (a: number, b: number) => [number, number, number];
+export const wasmsimoutput_cavity_frames: (a: number) => any;
+export const wasmsimoutput_frame_times: (a: number) => any;
+export const wasmsimoutput_h_frames: (a: number) => any;
+export const wasmsimoutput_h_initial: (a: number) => any;
+export const wasmsimoutput_h_max: (a: number) => any;
+export const wasmsimoutput_h_min: (a: number) => any;
+export const wasmsimoutput_h_valve: (a: number) => any;
+export const wasmsimoutput_h_vapour: (a: number) => any;
+export const wasmsimoutput_pressure_head_max: (a: number) => any;
+export const wasmsimoutput_pressure_head_min: (a: number) => any;
+export const wasmsimoutput_q_frames: (a: number) => any;
+export const wasmsimoutput_q_reservoir: (a: number) => any;
+export const wasmsimoutput_q_valve: (a: number) => any;
+export const wasmsimoutput_speed_ratio: (a: number) => any;
+export const wasmsimoutput_summary_json: (a: number) => [number, number];
+export const wasmsimoutput_time: (a: number) => any;
+export const wasmsimoutput_x: (a: number) => any;
+export const wasmsimoutput_z: (a: number) => any;
+export const __wbindgen_externrefs: WebAssembly.Table;
+export const __wbindgen_free: (a: number, b: number, c: number) => void;
+export const __wbindgen_malloc: (a: number, b: number) => number;
+export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+export const __externref_table_dealloc: (a: number) => void;
+export const __wbindgen_start: () => void;

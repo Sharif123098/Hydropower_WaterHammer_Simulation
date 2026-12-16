@@ -1,0 +1,15 @@
+{
+  "name": "hydro_wasm",
+  "type": "module",
+  "version": "0.1.0",
+  "files": [
+    "hydro_wasm_bg.wasm",
+    "hydro_wasm.js",
+    "hydro_wasm.d.ts"
+  ],
+  "main": "hydro_wasm.js",
+  "types": "hydro_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
